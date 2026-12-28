@@ -6,15 +6,18 @@ import { pacoteParaData } from './repo-pacotes.js';
 import { textoPrescricao } from './progressao.js';
 import { epley } from './calc.js';
 import { hojeISO } from './util.js';
+import { agoraMs } from './relogio.js';
+import { def } from './repo.js';
+import { DEFINICOES_PADRAO, ESTADOS_SESSAO } from './catalogos.js';
 
 // ---------------------------------------------------------------- Tempo
 const p2 = (n) => String(n).padStart(2, '0');
 // Data/hora local em ISO sem fuso (o browser interpreta-a como hora local).
-export function agoraLocal(d = new Date()) {
+export function agoraLocal(d = new Date(agoraMs())) {
   return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}T${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
 }
 // Tempo decorrido calculado SEMPRE a partir da hora de início (sobrevive a recarregar/fechar a app).
-export function decorridoSeg(s, agora = Date.now()) {
+export function decorridoSeg(s, agora = agoraMs()) {
   if (!s.hora_inicio) return s.duracao_seg || 0;
   if (s.estado !== 'em_curso') return s.duracao_seg ?? 0;
   const fim = s.pausado_desde ? new Date(s.pausado_desde).getTime() : agora;
@@ -87,11 +90,13 @@ function gerarDoPlano(sessaoId, planoId, planoSessaoId, semana, { marcarFeitas =
       });
       return;
     }
+    // Sem carga no plano: começa na carga da última sessão (só no Modo Treino).
+    const ultimas = pr.carga_kg == null && !marcarFeitas ? cargasUltimaSessao(plano.cliente_id, pe.exercicio_id, sessaoId) : () => null;
     for (let n = 1; n <= (pr.series || 1); n++)
       inserir('sessao_series', {
         sessao_exercicio_id: sexId, n, estado: est,
         plan_carga_kg: pr.carga_kg ?? null, plan_reps: pr.reps_min ?? null, plan_rpe: pr.rpe ?? null, plan_rir: pr.rir ?? null, plan_descanso_seg: pr.descanso_seg ?? null,
-        carga_kg: pr.carga_kg ?? null, reps: pr.reps_min ?? null, rpe: pr.rpe ?? null, rir: pr.rir ?? null,
+        carga_kg: pr.carga_kg ?? ultimas(n), reps: pr.reps_min ?? null, rpe: pr.rpe ?? null, rir: pr.rir ?? null,
       });
   });
 }
@@ -107,6 +112,18 @@ function atribuirPacote(sessaoId) {
   executar('UPDATE sessoes SET pacote_id = ?, desconta_pacote = ? WHERE id = ?', [atual, atual ? 1 : 0, sessaoId]);
 }
 
+// ---------------------------------------------------------------- Duração prevista e limite do treino
+// Ordem: a da sessão (agenda ou alterada no treino) → a da sessão do plano → o valor por defeito (Definições).
+const duracaoPadrao = () => ({ ...DEFINICOES_PADRAO.agenda, ...def('agenda') }).duracao_padrao_min;
+const duracaoDoPlano = (planoSessaoId) => (planoSessaoId ? escalar('SELECT duracao_prevista_min FROM plano_sessoes WHERE id = ?', [planoSessaoId]) : null);
+export const cfgFim = () => ({ ...DEFINICOES_PADRAO.fim_automatico, ...def('fim_automatico') });
+export const duracaoPrevista = (s) => s.duracao_prevista_min ?? duracaoPadrao();
+// Instante (ms) em que o treino é terminado automaticamente. Conta tempo real desde o início, com pausas.
+export function limiteMs(s, cfg = cfgFim()) {
+  const inicio = s.inicio_ms ?? new Date(s.hora_inicio).getTime();
+  return inicio + (duracaoPrevista(s) + cfg.extra_min + (s.limite_extra_min || 0)) * 60000;
+}
+
 // Modo Treino: inicia uma sessão em curso (só uma de cada vez).
 export function iniciarSessao({ cliente_id, tipo, plano_id = null, plano_sessao_id = null, semana = null }) {
   const ativa = sessaoEmCurso();
@@ -116,6 +133,7 @@ export function iniciarSessao({ cliente_id, tipo, plano_id = null, plano_sessao_
     const sid = inserir('sessoes', {
       cliente_id, data: agora.slice(0, 10), hora_inicio: agora, tipo, estado: 'em_curso',
       plano_id, plano_sessao_id, semana, desconta_pacote: tipo === 'reavaliacao' ? 0 : 1,
+      inicio_ms: agoraMs(), ultima_acao: agora, duracao_prevista_min: duracaoDoPlano(plano_sessao_id) ?? duracaoPadrao(),
     });
     if (tipo === 'treino' && plano_id && plano_sessao_id) gerarDoPlano(sid, plano_id, plano_sessao_id, semana);
     return sid;
@@ -139,6 +157,8 @@ export function iniciarSessaoAgendada(id, escolha = {}) {
       tipo: d.tipo, plano_id: d.plano_id, plano_sessao_id: d.plano_sessao_id, semana: d.semana,
       desconta_pacote: d.tipo === 'reavaliacao' ? 0 : 1,
       agendada_para: s.hora_inicio ?? `${s.data}T00:00:00`,
+      inicio_ms: agoraMs(), ultima_acao: agora, limite_extra_min: 0,
+      duracao_prevista_min: s.duracao_prevista_min ?? (s.duracao_seg ? Math.round(s.duracao_seg / 60) : null) ?? duracaoDoPlano(d.plano_sessao_id) ?? duracaoPadrao(),
     });
     executar('DELETE FROM sessao_exercicios WHERE sessao_id = ?', [id]);
     if (d.tipo === 'treino' && d.plano_id && d.plano_sessao_id) gerarDoPlano(id, d.plano_id, d.plano_sessao_id, d.semana);
@@ -251,24 +271,32 @@ export function historicoExercicio(clienteId, exercicioId, excluirSessaoId = nul
 
 // ---------------------------------------------------------------- Alterações (cada uma é gravada de imediato)
 const gravado = (r) => (gravarAgora(), r);
+// Regista a hora da última ação num treino em curso: é a hora de fim se ele for terminado automaticamente.
+const tocar = (sessaoId) => executar("UPDATE sessoes SET ultima_acao = ? WHERE id = ? AND estado = 'em_curso'", [agoraLocal(), sessaoId]);
+const tocarExercicio = (sexId) => tocar(escalar('SELECT sessao_id FROM sessao_exercicios WHERE id = ?', [sexId]));
+const tocarSerie = (id) => tocarExercicio(escalar('SELECT sessao_exercicio_id FROM sessao_series WHERE id = ?', [id]));
 
 export function atualizarSerie(id, campos) {
+  tocarSerie(id);
   atualizar('sessao_series', id, campos);
   return gravado();
 }
 export function concluirSerie(id, campos) {
+  tocarSerie(id);
   return gravado(transacao(() => {
     atualizar('sessao_series', id, { ...campos, estado: 'feita', concluida_em: agoraLocal() });
     atualizarEstadoExercicio(escalar('SELECT sessao_exercicio_id FROM sessao_series WHERE id = ?', [id]));
   }));
 }
 export function saltarSerie(id) {
+  tocarSerie(id);
   return gravado(transacao(() => {
     atualizar('sessao_series', id, { estado: 'saltada' });
     atualizarEstadoExercicio(escalar('SELECT sessao_exercicio_id FROM sessao_series WHERE id = ?', [id]));
   }));
 }
 export function reabrirSerie(id) {
+  tocarSerie(id);
   return gravado(transacao(() => {
     atualizar('sessao_series', id, { estado: 'pendente', concluida_em: null });
     atualizarEstadoExercicio(escalar('SELECT sessao_exercicio_id FROM sessao_series WHERE id = ?', [id]));
@@ -283,14 +311,36 @@ function atualizarEstadoExercicio(sexId) {
   executar('UPDATE sessao_exercicios SET estado = ? WHERE id = ?', [estado, sexId]);
 }
 
+// Carga da última sessão, por número de série (ou a da última série que houve).
+function cargasUltimaSessao(clienteId, exercicioId, sessaoId) {
+  const series = historicoExercicio(clienteId, exercicioId, sessaoId).ultima?.series || [];
+  return (n) => (series[n - 1] ?? series[series.length - 1])?.carga_kg ?? null;
+}
+// Carga inicial da série seguinte do mesmo exercício = a da série acabada de fazer (Modo Treino).
+// Uma série de aquecimento não passa a carga: a seguinte mantém a planeada.
+export function passarCargaSeguinte(id) {
+  const x = um('SELECT * FROM sessao_series WHERE id = ?', [id]);
+  if (!x || x.estado !== 'feita' || x.aquecimento) return;
+  const seg = escalar(
+    "SELECT id FROM sessao_series WHERE sessao_exercicio_id = ? AND n > ? AND estado = 'pendente' ORDER BY n LIMIT 1",
+    [x.sessao_exercicio_id, x.n]
+  );
+  if (seg) gravado(atualizar('sessao_series', seg, { carga_kg: x.carga_kg }));
+}
+
 // Série extra: copia a última série (planeado e realizado).
 export function adicionarSerie(sexId) {
+  tocarExercicio(sexId);
   const ult = um('SELECT * FROM sessao_series WHERE sessao_exercicio_id = ? ORDER BY n DESC LIMIT 1', [sexId]);
   const n = (ult?.n || 0) + 1;
+  // Se a última for de aquecimento, a carga vem da última série de trabalho (ou do plano).
+  const ref = ult?.aquecimento
+    ? um('SELECT carga_kg FROM sessao_series WHERE sessao_exercicio_id = ? AND aquecimento = 0 ORDER BY n DESC LIMIT 1', [sexId]) ?? { carga_kg: ult.plan_carga_kg }
+    : ult;
   return gravado(transacao(() => {
     const id = inserir('sessao_series', {
       sessao_exercicio_id: sexId, n,
-      carga_kg: ult?.carga_kg ?? null, reps: ult?.reps ?? null, rpe: ult?.rpe ?? null, rir: ult?.rir ?? null,
+      carga_kg: ref?.carga_kg ?? null, reps: ult?.reps ?? null, rpe: ult?.rpe ?? null, rir: ult?.rir ?? null,
       plan_descanso_seg: ult?.plan_descanso_seg ?? null, duracao_seg: ult?.duracao_seg ?? null,
     });
     atualizarEstadoExercicio(sexId);
@@ -298,6 +348,7 @@ export function adicionarSerie(sexId) {
   }));
 }
 export function apagarSerie(id) {
+  tocarSerie(id);
   const sexId = escalar('SELECT sessao_exercicio_id FROM sessao_series WHERE id = ?', [id]);
   return gravado(transacao(() => {
     executar('DELETE FROM sessao_series WHERE id = ?', [id]);
@@ -318,6 +369,7 @@ export function eliminarSerie(id) {
   return { serie, etiquetas };
 }
 export function anularEliminacao({ serie, etiquetas }) {
+  tocarExercicio(serie.sessao_exercicio_id);
   return gravado(transacao(() => {
     // Abre espaço na numeração e repõe a série no mesmo lugar (e com o mesmo id).
     executar('UPDATE sessao_series SET n = n + 1 WHERE sessao_exercicio_id = ? AND n >= ?', [serie.sessao_exercicio_id, serie.n]);
@@ -344,6 +396,7 @@ export function ajustarSeriesPlano(sexId, delta) {
 export const seriesDoExercicio = (sexId) => escalar('SELECT COUNT(*) FROM sessao_series WHERE sessao_exercicio_id = ?', [sexId]);
 
 export function saltarExercicio(sexId) {
+  tocarExercicio(sexId);
   return gravado(transacao(() => {
     executar("UPDATE sessao_series SET estado = 'saltada' WHERE sessao_exercicio_id = ? AND estado = 'pendente'", [sexId]);
     atualizarEstadoExercicio(sexId);
@@ -352,6 +405,7 @@ export function saltarExercicio(sexId) {
 
 // Exercício fora do plano: 1 série, pré-preenchida com a melhor série da última sessão (se houver).
 export function adicionarExercicioSessao(sessaoId, exercicioId) {
+  tocar(sessaoId);
   const s = um('SELECT cliente_id FROM sessoes WHERE id = ?', [sessaoId]);
   const { ultima } = historicoExercicio(s.cliente_id, exercicioId, sessaoId);
   const ref = ultima?.series.reduce((m, x) => (!m || (x.carga_kg || 0) > (m.carga_kg || 0) ? x : m), null);
@@ -362,24 +416,30 @@ export function adicionarExercicioSessao(sessaoId, exercicioId) {
     return sexId;
   }));
 }
-// Substituição: guarda o exercício original; mantém as séries (reps/RPE) e limpa a carga das pendentes.
+// Substituição: guarda o exercício original; mantém as séries (reps/RPE). A carga das pendentes passa a
+// ser a da última sessão do novo exercício (ou vazia, se nunca o fez).
 export function substituirExercicio(sexId, novoExercicioId) {
+  tocarExercicio(sexId);
   const sx = um('SELECT * FROM sessao_exercicios WHERE id = ?', [sexId]);
   return gravado(transacao(() => {
     atualizar('sessao_exercicios', sexId, { exercicio_id: novoExercicioId, substitui_exercicio_id: sx.substitui_exercicio_id ?? sx.exercicio_id });
-    executar("UPDATE sessao_series SET carga_kg = NULL WHERE sessao_exercicio_id = ? AND estado = 'pendente'", [sexId]);
+    const cliente = escalar('SELECT cliente_id FROM sessoes WHERE id = ?', [sx.sessao_id]);
+    const ultimas = cargasUltimaSessao(cliente, novoExercicioId, sx.sessao_id);
+    for (const y of todos("SELECT id, n FROM sessao_series WHERE sessao_exercicio_id = ? AND estado = 'pendente'", [sexId]))
+      atualizar('sessao_series', y.id, { carga_kg: ultimas(y.n) });
   }));
 }
 // Mover sem partir superséries: dentro do grupo troca de lugar; na fronteira move o grupo inteiro.
-export const moverExercicioSessao = (sexId, dir) => gravado(moverEmGrupos('sessao_exercicios', sexId, dir));
-export const apagarExercicioSessao = (sexId) => gravado(apagarComGrupos('sessao_exercicios', sexId));
+export const moverExercicioSessao = (sexId, dir) => { tocarExercicio(sexId); return gravado(moverEmGrupos('sessao_exercicios', sexId, dir)); };
+export const apagarExercicioSessao = (sexId) => { tocarExercicio(sexId); return gravado(apagarComGrupos('sessao_exercicios', sexId)); };
 // Superséries no próprio treino (mesma lógica do plano; os dados continuam por exercício).
-export const ligarExercicioAoSeguinte = (sexId) => gravado(ligarAoSeguinte('sessao_exercicios', sexId));
-export const desligarExercicioDoSeguinte = (sexId) => gravado(desligarDoSeguinte('sessao_exercicios', sexId));
-export const descansosGrupoSessao = (sessaoId, grupo, intra, ronda) => gravado(definirDescansosGrupo('sessao_exercicios', sessaoId, grupo, intra, ronda));
-export const notaExercicio = (sexId, notas) => gravado(atualizar('sessao_exercicios', sexId, { notas: notas || null }));
+export const ligarExercicioAoSeguinte = (sexId) => { tocarExercicio(sexId); return gravado(ligarAoSeguinte('sessao_exercicios', sexId)); };
+export const desligarExercicioDoSeguinte = (sexId) => { tocarExercicio(sexId); return gravado(desligarDoSeguinte('sessao_exercicios', sexId)); };
+export const descansosGrupoSessao = (sessaoId, grupo, intra, ronda) => { tocar(sessaoId); return gravado(definirDescansosGrupo('sessao_exercicios', sessaoId, grupo, intra, ronda)); };
+export const notaExercicio = (sexId, notas) => { tocarExercicio(sexId); return gravado(atualizar('sessao_exercicios', sexId, { notas: notas || null })); };
 
 export function alternarEtiqueta(sessaoId, etiqueta, { sexId = null, serieId = null } = {}) {
+  tocar(sessaoId);
   const existe = escalar(
     'SELECT id FROM sessao_etiquetas WHERE sessao_id = ? AND etiqueta = ? AND sessao_exercicio_id IS ? AND serie_id IS ?',
     [sessaoId, etiqueta, sexId, serieId]
@@ -392,17 +452,19 @@ export function alternarEtiqueta(sessaoId, etiqueta, { sexId = null, serieId = n
 
 // ---------------------------------------------------------------- Cronómetro da sessão
 export function pausarSessao(id) {
+  tocar(id);
   executar('UPDATE sessoes SET pausado_desde = ? WHERE id = ? AND pausado_desde IS NULL', [agoraLocal(), id]);
   gravarAgora();
 }
 export function retomarSessao(id) {
   const s = um('SELECT * FROM sessoes WHERE id = ?', [id]);
   if (!s.pausado_desde) return;
-  const pausa = Math.round((Date.now() - new Date(s.pausado_desde).getTime()) / 1000);
+  const pausa = Math.round((agoraMs() - new Date(s.pausado_desde).getTime()) / 1000);
   executar('UPDATE sessoes SET pausa_seg = pausa_seg + ?, pausado_desde = NULL WHERE id = ?', [Math.max(0, pausa), id]);
   gravarAgora();
 }
 export const atualizarSessao = (id, dados) => {
+  tocar(id);
   atualizar('sessoes', id, dados);
   if (['estado', 'desconta_pacote', 'data'].some((k) => k in dados)) atribuirPacote(id);
   gravarAgora();
@@ -439,24 +501,101 @@ export function resumoSessao(s) {
   return { duracao: decorridoSeg(s), feitas, total, volume: Math.round(volume), prs, rpeMedio: rpeN ? Math.round((rpeSoma / rpeN) * 10) / 10 : null, notas };
 }
 
+// Séries que ficaram por fazer contam como saltadas (feitas vs planeadas fica correto). Devolve os ids.
+function saltarPendentes(id) {
+  const ids = todos(
+    `SELECT y.id FROM sessao_series y JOIN sessao_exercicios x ON x.id = y.sessao_exercicio_id WHERE x.sessao_id = ? AND y.estado = 'pendente'`, [id]
+  ).map((r) => r.id);
+  for (const y of ids) executar("UPDATE sessao_series SET estado = 'saltada' WHERE id = ?", [y]);
+  todos('SELECT id FROM sessao_exercicios WHERE sessao_id = ?', [id]).forEach((r) => atualizarEstadoExercicio(r.id));
+  return ids;
+}
+const LIMPAR_AUTO = { auto_fim: null, auto_rever: 0, auto_limite: null, auto_motivo: null, auto_saltadas: null, duracao_estimada: 0 };
+
 // Termina o treino: grava como realizada (presença), tempo final e pacote.
+// Se a app o tiver terminado sozinha segundos antes, vence esta versão manual (sem voltar a descontar:
+// o pacote é uma ligação da sessão, não um contador). Devolve false se já estava terminado à mão.
 export function terminarSessao(id, dados) {
-  const s = um('SELECT * FROM sessoes WHERE id = ?', [id]);
-  if (s.pausado_desde) retomarSessao(id);
-  const s2 = um('SELECT * FROM sessoes WHERE id = ?', [id]);
-  transacao(() => {
-    // Séries que ficaram por fazer contam como saltadas (feitas vs planeadas fica correto).
-    executar(
-      `UPDATE sessao_series SET estado = 'saltada' WHERE estado = 'pendente'
-       AND sessao_exercicio_id IN (SELECT id FROM sessao_exercicios WHERE sessao_id = ?)`,
-      [id]
-    );
-    todos('SELECT id FROM sessao_exercicios WHERE sessao_id = ?', [id]).forEach((r) => atualizarEstadoExercicio(r.id));
+  return transacao(() => {
+    const s = um('SELECT * FROM sessoes WHERE id = ?', [id]);
+    const autoPorRever = s?.auto_fim && s.auto_rever;
+    if (!s || (s.estado !== 'em_curso' && !autoPorRever)) return false;
+    const agora = agoraLocal();
+    const duracao = decorridoSeg({ ...s, estado: 'em_curso' });
+    saltarPendentes(id);
     atualizar('sessoes', id, {
-      ...dados, estado: 'realizada', hora_fim: agoraLocal(), duracao_seg: decorridoSeg(s2),
+      ...dados, ...LIMPAR_AUTO, estado: 'realizada', hora_fim: agora, duracao_seg: duracao, pausado_desde: null,
       desconta_pacote: dados.desconta_pacote ? 1 : 0,
     });
     atribuirPacote(id);
+    gravarAgora();
+    return true;
+  });
+}
+
+// ---------------------------------------------------------------- Fim automático
+export const seriesFeitas = (id) =>
+  escalar("SELECT COUNT(*) FROM sessao_series y JOIN sessao_exercicios x ON x.id = y.sessao_exercicio_id WHERE x.sessao_id = ? AND y.estado = 'feita'", [id]);
+
+// Termina um treino que passou o limite. Idempotente: só atua se AINDA estiver em curso e fora do limite
+// (chamar dentro de comDadosFrescos, que garante o estado mais recente entre separadores).
+// Com séries feitas (ou reavaliação com ficha): realizada, com fim na última ação registada.
+// Sem nada registado: 'cancelada' + auto_fim 'vazia' (sem presença nem desconto), para o treinador decidir.
+export function terminarAutomatico(id, agora = agoraMs()) {
+  return transacao(() => {
+    const s = um('SELECT * FROM sessoes WHERE id = ?', [id]);
+    if (!s || s.estado !== 'em_curso' || agora < limiteMs(s)) return null;
+    const limite = agoraLocal(new Date(limiteMs(s)));
+    const conta = seriesFeitas(id) > 0 || (s.tipo === 'reavaliacao' && s.avaliacao_id);
+    const comum = {
+      auto_rever: 1, auto_limite: limite, pausado_desde: null,
+      auto_motivo: `Passaram ${duracaoPrevista(s)} min previstos + ${cfgFim().extra_min + (s.limite_extra_min || 0)} min extra sem terminar.`,
+      auto_saltadas: JSON.stringify(saltarPendentes(id)),
+    };
+    if (!conta) {
+      atualizar('sessoes', id, { ...comum, auto_fim: 'vazia', estado: 'cancelada', hora_fim: null, duracao_seg: null, desconta_pacote: 0, pacote_id: null });
+      return { resultado: 'vazia' };
+    }
+    // Fim = última ação registada (nunca a hora do limite, para não inflacionar a duração e a carga interna).
+    const ultimaSerie = escalar('SELECT MAX(y.concluida_em) FROM sessao_series y JOIN sessao_exercicios x ON x.id = y.sessao_exercicio_id WHERE x.sessao_id = ?', [id]);
+    const fim = s.ultima_acao ?? ultimaSerie ?? s.hora_inicio;
+    const seg = (a, b) => Math.round((new Date(b) - new Date(a)) / 1000);
+    const pausa = (s.pausa_seg || 0) + (s.pausado_desde && s.pausado_desde < fim ? seg(s.pausado_desde, fim) : 0);
+    atualizar('sessoes', id, {
+      ...comum, auto_fim: 'terminada', estado: 'realizada', hora_fim: fim,
+      duracao_seg: Math.max(60, seg(s.hora_inicio, fim) - pausa), duracao_estimada: 1,
+    });
+    atribuirPacote(id);
+    return { resultado: 'terminada' };
+  });
+}
+export const adiarLimite = (id, min) => gravado(executar("UPDATE sessoes SET limite_extra_min = limite_extra_min + ? WHERE id = ? AND estado = 'em_curso'", [min, id]));
+export const definirDuracaoPrevista = (id, min) => gravado(atualizar('sessoes', id, { duracao_prevista_min: min }));
+export const porRever = (clienteId = null) =>
+  todos(`SELECT s.*, c.nome AS cliente_nome FROM sessoes s JOIN clientes c ON c.id = s.cliente_id WHERE s.auto_rever = 1 ${clienteId ? 'AND s.cliente_id = ?' : ''} ORDER BY s.data DESC, s.id DESC`, clienteId ? [clienteId] : []);
+// Nome do estado para o treinador ("Treino não registado" = terminado sozinho sem séries).
+export const nomeEstado = (s) => (s.auto_fim === 'vazia' && s.estado === 'cancelada' ? 'Treino não registado' : ESTADOS_SESSAO[s.estado]);
+export const confirmarRevisao = (id) => gravado(atualizar('sessoes', id, { auto_rever: 0 }));
+
+// Terminado por engano: volta a ficar em curso. Devolve a sessão ao pacote, repõe as séries que a app
+// tinha saltado, conta o intervalo como pausa e dá um novo limite (agora + tempo extra).
+export function reabrirTreino(id) {
+  const ativa = sessaoEmCurso();
+  if (ativa) throw new Error(`Já há um treino em curso (${ativa.cliente_nome}). Termina-o primeiro.`);
+  transacao(() => {
+    const s = um('SELECT * FROM sessoes WHERE id = ?', [id]);
+    if (!s?.auto_fim) throw new Error('Só se podem reabrir treinos terminados automaticamente.');
+    const agora = agoraMs();
+    const inicio = s.inicio_ms ?? new Date(s.hora_inicio).getTime();
+    const ate = s.hora_fim ? new Date(s.hora_fim).getTime() : inicio;
+    for (const y of JSON.parse(s.auto_saltadas || '[]')) executar("UPDATE sessao_series SET estado = 'pendente' WHERE id = ? AND estado = 'saltada'", [y]);
+    todos('SELECT id FROM sessao_exercicios WHERE sessao_id = ?', [id]).forEach((r) => atualizarEstadoExercicio(r.id));
+    atualizar('sessoes', id, {
+      ...LIMPAR_AUTO, estado: 'em_curso', inicio_ms: inicio, hora_fim: null, duracao_seg: null, pausado_desde: null,
+      pausa_seg: (s.pausa_seg || 0) + Math.max(0, Math.round((agora - ate) / 1000)), ultima_acao: agoraLocal(),
+      desconta_pacote: s.tipo === 'reavaliacao' ? 0 : 1, pacote_id: null,
+      limite_extra_min: Math.max(0, Math.ceil((agora - inicio) / 60000) - duracaoPrevista(s)),
+    });
   });
   gravarAgora();
 }
@@ -471,7 +610,7 @@ export function cancelarTreinoEmCurso(id) {
     executar('DELETE FROM sessao_exercicios WHERE sessao_id = ?', [id]);
     atualizar('sessoes', id, {
       estado: 'agendada', data: s.agendada_para.slice(0, 10), hora_inicio: s.agendada_para, agendada_para: null,
-      duracao_seg: 3600, pausa_seg: 0, pausado_desde: null,
+      duracao_seg: duracaoPrevista(s) * 60, pausa_seg: 0, pausado_desde: null, inicio_ms: null, ultima_acao: null, limite_extra_min: 0,
     });
   });
   gravarAgora();

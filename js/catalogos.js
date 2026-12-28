@@ -68,7 +68,13 @@ export const TIPOS_CONSENTIMENTO = {
 };
 
 // Valores por defeito das definições editáveis.
+// Passos da roleta de carga (kg).
+export const PASSOS_CARGA = [0.5, 1, 1.25, 2.5, 5];
+
 export const DEFINICOES_PADRAO = {
+  tema: 'auto', // auto | claro | escuro
+  // Terminar treinos esquecidos: limite = início + duração prevista + extra_min.
+  fim_automatico: { ativo: true, extra_min: 30, aviso_min: 5, adiar_min: 15 },
   negocio: { nome: 'O Meu Treino', logo: null, cor_principal: '#1F2933', cor_secundaria: '#2BB673' },
   perimetros: [
     { nome: 'Cintura', bilateral: false },
@@ -100,7 +106,8 @@ export const DEFINICOES_PADRAO = {
     pct_volume_resist: 10,   // +% de duração por semana na resistência
   },
   // Modo Treino (registo em tempo real).
-  modo_treino: { passo_kg: 2.5, descanso_padrao_seg: 90, vibrar: true, som: true },
+  // roleta_min/max: intervalo da roleta de carga (kg); vibrar_roleta: toque curto a cada valor (Android).
+  modo_treino: { passo_kg: 2.5, descanso_padrao_seg: 90, vibrar: true, som: true, roleta_min: 0, roleta_max: 300, vibrar_roleta: true },
   // Alertas de renovação de pacotes (só para o treinador).
   alertas_pacote: { sessoes_restantes: 2, dias_validade: 14 },
   etiquetas: ['boa técnica', 'dor', 'cansaço', 'subir carga na próxima', 'descer carga', 'técnica a corrigir'],

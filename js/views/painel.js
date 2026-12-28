@@ -5,14 +5,19 @@ import { escalar, todos, um, gravarDefinicao } from '../db.js';
 import { diasDesdeBackup, cfgLembreteBackup, clientesAForaDePrazo } from './dados.js';
 import { alertasCliente, somarDias, diasEntre, inicioSemana } from '../analise.js';
 import { prsPeriodo } from '../visao-cliente.js';
-import { sessaoEmCurso, decorridoSeg } from '../repo-sessoes.js';
+import { sessaoEmCurso, decorridoSeg, porRever, nomeEstado } from '../repo-sessoes.js';
 import { html, data, num, tempo, hojeISO } from '../util.js';
 import { cabecalho, etiqueta, vazio } from './ui.js';
+import { icone } from '../icones.js';
 import { dialogoIniciarTreino } from './sessoes.js';
 import { reavaliacoesPrevistas } from '../repo-agenda.js';
 import { checkinSemana, PERGUNTA_CHECKIN } from '../repo-motivacao.js';
 import { acoesAgendada } from './agenda.js';
 import { dialogoCheckin, linkWhatsApp } from './metas.js';
+
+// "Treino terminado automaticamente, rever" (Painel e ficha do cliente), até o treinador confirmar.
+export const avisosPorRever = (clienteId = null) => porRever(clienteId).map((s) => html`<a class="caixa caixa-aviso aviso-link" href="#/sessao/${s.id}">
+  <strong>${s.auto_fim === 'vazia' ? 'Treino não registado' : 'Treino terminado automaticamente'}, rever ›</strong><br>${clienteId ? '' : `${s.cliente_nome} · `}${data(s.data)}${s.hora_inicio ? ` às ${s.hora_inicio.slice(11, 16)}` : ''}</a>`);
 
 export function vistaPainel(el) {
   const clientes = repo.listarClientes();
@@ -86,10 +91,11 @@ export function vistaPainel(el) {
     </div>` : ''}
     ${lembrarBackup ? html`<a class="caixa caixa-aviso aviso-link" href="#/definicoes">💾 ${diasBk == null ? 'Ainda não fizeste nenhum backup.' : `Último backup há ${diasBk} dias.`} Faz um backup encriptado ›</a>` : ''}
     ${foraPrazo ? html`<a class="caixa caixa-info aviso-link" href="#/definicoes">🗂 ${foraPrazo} ex-cliente(s) além do prazo de conservação de dados — rever ›</a>` : ''}
+    ${avisosPorRever()}
     ${emCurso
       ? html`<a class="cartao cartao-treino" href="#/sessao/${emCurso.id}">
           <strong>● Treino em curso: ${emCurso.cliente_nome}</strong><span>${tempo(decorridoSeg(emCurso))} · Retomar treino ›</span></a>`
-      : html`<button class="btn btn-grande btn-iniciar" id="iniciar">▶ Iniciar treino</button>`}
+      : html`<button class="btn btn-grande btn-iniciar" id="iniciar">${icone('iniciar')} Iniciar treino</button>`}
     <div class="kpis kpis-4">
       <div class="kpi"><span>${clientes.length}</span>clientes ativos</div>
       <div class="kpi"><span>${semana}</span>sessões esta semana</div>
@@ -110,8 +116,8 @@ export function vistaPainel(el) {
       ${hojeSessoes.length
         ? html`<ul class="lista lista-simples">${hojeSessoes.map((s) => html`<li><a href="#/sessao/${s.id}">${s.hora_inicio ? s.hora_inicio.slice(11, 16) + ' · ' : ''}${s.cliente_nome}</a>
             ${s.estado === 'agendada' && !emCurso
-              ? html`<button class="btn btn-peq btn-iniciar-item" data-iniciar="${s.id}">▶ Iniciar</button>`
-              : etiqueta(s.estado === 'em_curso' ? 'em curso' : s.estado, s.estado === 'realizada' ? 'tag-ok' : s.estado === 'em_curso' ? 'tag-aviso' : '')}</li>`)}</ul>`
+              ? html`<button class="btn btn-peq btn-iniciar-item" data-iniciar="${s.id}">Iniciar</button>`
+              : etiqueta(s.estado === 'em_curso' ? 'em curso' : nomeEstado(s).toLowerCase(), s.estado === 'realizada' ? 'tag-ok' : s.estado === 'em_curso' ? 'tag-aviso' : '')}</li>`)}</ul>`
         : html`<p class="ajuda">Sem sessões marcadas para hoje.</p>`}
     </div>
     ${reav.length ? html`<div class="cartao"><h3>Reavaliações (próximos 7 dias)</h3><ul class="lista lista-simples">

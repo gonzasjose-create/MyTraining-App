@@ -2,7 +2,7 @@
 import { def } from '../repo.js';
 import { cfgProgressao } from '../repo-planos.js';
 import { gravarDefinicao, apagarTudo, escalar } from '../db.js';
-import { PALETAS, DEFINICOES_PADRAO } from '../catalogos.js';
+import { PALETAS, DEFINICOES_PADRAO, PASSOS_CARGA } from '../catalogos.js';
 import { html, raw, num, Validador, mostrarErros, lerForm, aviso, tempo, lerTempo } from '../util.js';
 import { cabecalho, campo, confirmar } from './ui.js';
 import { carregarDadosExemplo, garantirBiblioteca } from '../seed.js';
@@ -11,6 +11,8 @@ import { cfgAlertas } from '../repo-pacotes.js';
 import { blocoTiposPacote } from './pacotes.js';
 import { cfgAnalise } from '../analise.js';
 import { cfgAgenda } from '../repo-agenda.js';
+import { cfgFim } from '../repo-sessoes.js';
+import { adiantarRelogio } from '../relogio.js';
 import { temPin, dialogoDefinirPin } from './modo-cliente.js';
 import { blocoBackup, blocoPinApp, blocoConservacao } from './dados.js';
 import { SEGMENTOS_HYROX, totalHyrox } from '../ritmos.js';
@@ -30,12 +32,14 @@ export function vistaDefinicoes(el) {
   const hx = def('hyrox_referencias');
   const aa = cfgAnalise();
   const agc = cfgAgenda();
+  const fa = cfgFim();
   const nClientes = escalar('SELECT COUNT(*) FROM clientes');
 
   el.innerHTML = html`
     ${cabecalho('Definições')}
     <form id="f-marca" class="form cartao" novalidate>
-      <h3>Marca</h3>
+      <h3>Marca e aspeto</h3>
+      ${campo('tema', 'Tema', { tipo: 'select', valor: def('tema'), opcoes: [['auto', 'Automático (segue o telemóvel)'], ['claro', 'Claro'], ['escuro', 'Escuro']] })}
       ${campo('nome', 'Nome do negócio *', { valor: neg.nome })}
       <div class="campo"><label>Paletas prontas</label>
         <div class="paletas">${PALETAS.map(
@@ -44,8 +48,9 @@ export function vistaDefinicoes(el) {
         )}</div></div>
       <div class="grelha-2">
         ${campo('cor_principal', 'Cor principal', { tipo: 'color', valor: neg.cor_principal })}
-        ${campo('cor_secundaria', 'Cor secundária', { tipo: 'color', valor: neg.cor_secundaria })}
+        ${campo('cor_secundaria', 'Cor secundária (relatórios)', { tipo: 'color', valor: neg.cor_secundaria })}
       </div>
+      <p class="ajuda">Botões e destaques da app usam uma versão viva da cor principal, ajustada para se ler bem. Os relatórios usam as duas cores tal como as escolheres.</p>
       <div class="campo"><label for="logo">Logótipo (opcional)</label>
         ${neg.logo ? html`<img class="logo-prev" src="${neg.logo}" alt="Logótipo"><button type="button" class="btn btn-sec btn-peq" id="sem-logo">Remover logótipo</button>` : ''}
         <input type="file" id="logo" accept="image/png,image/jpeg,image/svg+xml">
@@ -83,18 +88,26 @@ export function vistaDefinicoes(el) {
     <form id="f-treino" class="form cartao" novalidate>
       <h3>Modo Treino e agenda</h3>
       <div class="grelha-2">
-        ${campo('mt_passo_kg', 'Passo de carga por defeito (kg)', { tipo: 'select', valor: mt.passo_kg, opcoes: [[1, '1'], [1.25, '1,25'], [2, '2'], [2.5, '2,5'], [5, '5']] })}
+        ${campo('mt_passo_kg', 'Passo de carga por defeito (kg)', { tipo: 'select', valor: mt.passo_kg, opcoes: [...new Set([...PASSOS_CARGA, mt.passo_kg])].sort((a, b) => a - b).map((p) => [p, num(p, 2)]) })}
         ${campo('mt_descanso', 'Descanso por defeito (s)', { tipo: 'number', valor: mt.descanso_padrao_seg, ajuda: 'Usado quando o plano não define descanso.' })}
       </div>
+      <div class="grelha-2">
+        ${campo('mt_roleta_min', 'Roleta de carga: mínimo (kg)', { tipo: 'number', valor: mt.roleta_min })}
+        ${campo('mt_roleta_max', 'Roleta de carga: máximo (kg)', { tipo: 'number', valor: mt.roleta_max })}
+      </div>
+      ${campo('mt_vibrar_roleta', 'Vibração curta ao rodar a roleta', { tipo: 'checkbox', valor: mt.vibrar_roleta, ajuda: 'Só em telemóveis Android; o iPhone não permite vibração a apps web.' })}
       ${campo('mt_vibrar', 'Vibrar no fim do descanso', { tipo: 'checkbox', valor: mt.vibrar, ajuda: 'O Safari do iPhone não permite vibração a apps web; aí só funciona o som.' })}
       ${campo('mt_som', 'Som no fim do descanso', { tipo: 'checkbox', valor: mt.som })}
+      <h4>Treinos esquecidos</h4>
+      ${campo('fa_ativo', 'Terminar treinos automaticamente', { tipo: 'checkbox', valor: fa.ativo, ajuda: 'Se não terminares à mão, a app fecha o treino passada a duração prevista mais o tempo extra. Com a app fechada, fecha-o quando a abrires. Ficas sempre com um aviso para rever.' })}
+      ${campo('fa_extra', 'Tempo extra (min)', { tipo: 'number', valor: fa.extra_min })}
       <h4>Etiquetas rápidas</h4>
       ${campo('etiquetas', 'Uma por linha (aparecem como botões nas séries, exercícios e sessões)', { tipo: 'textarea', valor: def('etiquetas').join('\n'), attrs: 'rows="6"' })}
       <h4>Agenda</h4>
       <div class="grelha-3">
         ${campo('ag_max_sessoes', 'Dia sobrecarregado acima de (sessões)', { tipo: 'number', valor: agc.max_sessoes_dia })}
         ${campo('ag_max_horas', 'ou acima de (horas)', { tipo: 'number', valor: agc.max_horas_dia })}
-        ${campo('ag_duracao', 'Duração por defeito (min)', { tipo: 'number', valor: agc.duracao_padrao_min })}
+        ${campo('ag_duracao', 'Duração prevista por defeito (min)', { tipo: 'number', valor: agc.duracao_padrao_min })}
       </div>
       <h4>Alertas de renovação de pacotes</h4>
       <div class="grelha-2">
@@ -149,7 +162,12 @@ export function vistaDefinicoes(el) {
         ${nClientes ? '' : html`<button class="btn btn-sec" id="exemplo">Carregar 3 clientes de exemplo</button>`}
         <button class="btn btn-perigo" id="apagar-tudo">Apagar TODOS os dados</button>
       </div>
+      <h4>Simular a passagem do tempo</h4>
+      <p class="ajuda">Para testar o fim automático sem esperar: adianta o relógio da app (não o do telemóvel). Fica um aviso no topo até carregares em “Repor hora”. Usa só com clientes de exemplo.</p>
+      <div class="botoes">${[30, 60, 90].map((m) => html`<button type="button" class="btn btn-sec" data-adiantar="${m}">+${m} min</button>`)}</div>
     </div>`;
+
+  el.querySelectorAll('[data-adiantar]').forEach((b) => (b.onclick = () => { adiantarRelogio(+b.dataset.adiantar); location.reload(); }));
 
   // ---- Marca
   const fm = el.querySelector('#f-marca');
@@ -171,6 +189,7 @@ export function vistaDefinicoes(el) {
     const v = new Validador();
     const nome = v.texto('nome', f.nome, { obrigatorio: true, max: 60, nome: 'Nome' });
     if (!v.ok) return mostrarErros(fm, v.erros);
+    gravarDefinicao('tema', f.tema);
     gravarDefinicao('negocio', { nome, logo, cor_principal: f.cor_principal, cor_secundaria: f.cor_secundaria });
     aplicarTema();
     aviso('Marca atualizada.');
@@ -221,6 +240,9 @@ export function vistaDefinicoes(el) {
     const f = lerForm(ft);
     const v = new Validador();
     const descanso = v.numero('mt_descanso', f.mt_descanso, { min: 10, max: 900, inteiro: true, obrigatorio: true, nome: 'Descanso', unidade: 's' });
+    const roletaMin = v.numero('mt_roleta_min', f.mt_roleta_min, { min: 0, max: 390, obrigatorio: true, nome: 'Mínimo da roleta', unidade: 'kg' });
+    const roletaMax = v.numero('mt_roleta_max', f.mt_roleta_max, { min: 10, max: 400, obrigatorio: true, nome: 'Máximo da roleta', unidade: 'kg' });
+    if (roletaMin != null && roletaMax != null && roletaMax < roletaMin + 10) v.erro('mt_roleta_max', 'O máximo tem de ser pelo menos 10 kg acima do mínimo.');
     const sessoes = v.numero('ap_sessoes', f.ap_sessoes, { min: 0, max: 50, inteiro: true, obrigatorio: true, nome: 'Sessões restantes' });
     const dias = v.numero('ap_dias', f.ap_dias, { min: 0, max: 120, inteiro: true, obrigatorio: true, nome: 'Dias' });
     const etiquetas = [...new Set(f.etiquetas.split('\n').map((s) => s.trim()).filter(Boolean))];
@@ -231,9 +253,11 @@ export function vistaDefinicoes(el) {
       max_horas_dia: v.numero('ag_max_horas', f.ag_max_horas, { min: 1, max: 16, obrigatorio: true, nome: 'Horas por dia' }),
       duracao_padrao_min: v.numero('ag_duracao', f.ag_duracao, { min: 15, max: 240, inteiro: true, obrigatorio: true, nome: 'Duração' }),
     };
+    const extra = v.numero('fa_extra', f.fa_extra, { min: 0, max: 240, inteiro: true, obrigatorio: true, nome: 'Tempo extra', unidade: 'min' });
     if (!v.ok) return mostrarErros(ft, v.erros);
+    gravarDefinicao('fim_automatico', { ...fa, ativo: f.fa_ativo, extra_min: extra });
     gravarDefinicao('agenda', agenda);
-    gravarDefinicao('modo_treino', { passo_kg: +f.mt_passo_kg, descanso_padrao_seg: descanso, vibrar: f.mt_vibrar, som: f.mt_som });
+    gravarDefinicao('modo_treino', { passo_kg: +f.mt_passo_kg, descanso_padrao_seg: descanso, vibrar: f.mt_vibrar, som: f.mt_som, roleta_min: roletaMin, roleta_max: roletaMax, vibrar_roleta: f.mt_vibrar_roleta });
     gravarDefinicao('alertas_pacote', { sessoes_restantes: sessoes, dias_validade: dias });
     gravarDefinicao('etiquetas', etiquetas);
     aviso('Definições guardadas.');

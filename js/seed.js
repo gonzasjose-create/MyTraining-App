@@ -5,7 +5,8 @@ import {
   criarPlano, adicionarSessao, adicionarExercicioPlano, gravarPrescricao, preencherSemanasVazias, definirEstado,
   duplicarPlano, atualizarPlano, definirSemana, ligarAoSeguinte, definirDescansosGrupo,
 } from './repo-planos.js';
-import { registarSessao } from './repo-sessoes.js';
+import { registarSessao, iniciarSessao, obterSessao, concluirSerie, terminarAutomatico, agoraLocal } from './repo-sessoes.js';
+import { agoraMs } from './relogio.js';
 import { guardarTipoPacote, guardarPacote, guardarPagamento } from './repo-pacotes.js';
 import { agendar, remarcar } from './repo-agenda.js';
 import { adicionarFoto } from './repo-fotos.js';
@@ -393,6 +394,25 @@ function carregarSessoesExemplo({ ana, bruno, carla }, { pa, pb, pc }) {
   });
 
   carregarMotivacaoAgendaExemplo({ ana, bruno, carla });
+
+  // ---- Fim automático: três treinos esquecidos, já fechados pela app e por rever.
+  // Começam há "horas" horas; "fazer" regista o que foi feito (aos 40 min) antes de a app os fechar.
+  const esquecido = (dados, horas, fazer = () => {}) => {
+    const id = iniciarSessao(dados);
+    const ini = agoraMs() - horas * 3600e3;
+    fazer(id);
+    executar('UPDATE sessoes SET data = ?, hora_inicio = ?, inicio_ms = ?, ultima_acao = ? WHERE id = ?',
+      [agoraLocal(new Date(ini)).slice(0, 10), agoraLocal(new Date(ini)), ini, agoraLocal(new Date(ini + 40 * 60000)), id]);
+    terminarAutomatico(id);
+  };
+  // Ana: fez 3 séries (cargas de 1,25 em 1,25 kg) e não carregou em "Terminar".
+  esquecido({ cliente_id: ana, tipo: 'treino', plano_id: pa, plano_sessao_id: sessaoPlano(pa, 'C — Full body'), semana: 3 }, 5, (id) =>
+    obterSessao(id).exercicios[0].series.slice(0, 3).forEach((x, i) => concluirSerie(x.id, { carga_kg: 61.25 + i * 1.25, reps: 8, rpe: 7 })));
+  // Bruno: iniciado por engano, sem nada registado.
+  esquecido({ cliente_id: bruno, tipo: 'livre' }, 7);
+  // Carla: reavaliação com a ficha preenchida (conta como realizada e não desconta).
+  esquecido({ cliente_id: carla, tipo: 'reavaliacao' }, 9, (id) =>
+    executar('UPDATE sessoes SET avaliacao_id = (SELECT MAX(id) FROM avaliacoes WHERE cliente_id = ?) WHERE id = ?', [carla, id]));
 }
 
 // ---------------------------------------------------------------- Fase 5: metas, check-ins, pausas, agenda

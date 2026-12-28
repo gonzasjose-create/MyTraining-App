@@ -5,6 +5,8 @@ import { ESTADOS_LESAO, LADOS, TIPOS_CONSENTIMENTO, TESTES_AEROBIOS } from '../c
 import { zonasFC } from '../calc.js';
 import { html, raw, data, hojeISO, Validador, mostrarErros, lerForm, aviso } from '../util.js';
 import { cabecalho, etiqueta, dialogo, confirmar, campo, vazio } from './ui.js';
+import { icone } from '../icones.js';
+import { avisosPorRever } from './painel.js';
 import { perfilTags } from './clientes.js';
 import { blocoResultados } from './avaliacao.js';
 import { ir } from '../app.js';
@@ -22,17 +24,17 @@ import { dialogoExportarCliente } from './dados.js';
 
 // [chave, nome, ícone]. Os 4 primeiros estão sempre visíveis no telemóvel; os outros ficam em "Mais".
 const SEPARADORES = [
-  ['resumo', 'Resumo', '📋'],
-  ['sessoes', 'Sessões', '🏋️'],
-  ['planos', 'Planos', '🗓️'],
-  ['analise', 'Análise', '📈'],
-  ['metas', 'Metas', '🎯'],
-  ['avaliacoes', 'Avaliações', '📏'],
-  ['zonas', 'Zonas', '❤️'],
-  ['fotos', 'Fotos', '📷'],
-  ['pacotes', 'Pacotes', '💳'],
-  ['lesoes', 'Lesões', '🩹'],
-  ['consentimentos', 'Consentimentos', '✍️'],
+  ['resumo', 'Resumo', 'cliente'],
+  ['sessoes', 'Sessões', 'treino'],
+  ['planos', 'Planos', 'plano'],
+  ['analise', 'Análise', 'analise'],
+  ['metas', 'Metas', 'meta'],
+  ['avaliacoes', 'Avaliações', 'regua'],
+  ['zonas', 'Zonas', 'coracao'],
+  ['fotos', 'Fotos', 'foto'],
+  ['pacotes', 'Pacotes', 'pacote'],
+  ['lesoes', 'Lesões', 'lesao'],
+  ['consentimentos', 'Consentimentos', 'consentimento'],
 ];
 const PRINCIPAIS = 4;
 
@@ -61,22 +63,23 @@ export function vistaCliente(el, { id, tab = 'resumo' }) {
       ${lesoesAtivas ? raw(`<a href="#/cliente/${c.id}?tab=lesoes">${etiqueta(`⚠ ${lesoesAtivas} lesão(ões) ativa(s)`, 'tag-aviso')}</a>`) : ''}
       ${alertaPac ? raw(`<a href="#/cliente/${c.id}?tab=pacotes">${etiqueta(alertaPac.texto, alertaPac.nivel === 'alerta' ? 'tag-alerta' : 'tag-aviso')}</a>`) : ''}
     </div>
+    ${avisosPorRever(c.id)}
     <div class="acoes-cliente">
-      <button class="btn btn-iniciar" id="iniciar-treino">▶ Iniciar treino</button>
-      <button class="btn btn-sec btn-quadrado" id="modo-cliente" aria-label="Modo cliente" title="Modo cliente (sair pede PIN)">👁<small>Cliente</small></button>
-      <a class="btn btn-sec btn-quadrado" href="#/relatorio/${c.id}?tipo=semana" aria-label="Resumo e relatório" title="Resumo / relatório">📄<small>Relatório</small></a>
+      <button class="btn btn-iniciar" id="iniciar-treino">${icone('iniciar')} Iniciar treino</button>
+      <button class="btn btn-sec btn-quadrado" id="modo-cliente" aria-label="Modo cliente" title="Modo cliente (sair pede PIN)">${icone('olho')}<small>Cliente</small></button>
+      <a class="btn btn-sec btn-quadrado" href="#/relatorio/${c.id}?tipo=semana" aria-label="Resumo e relatório" title="Resumo / relatório">${icone('relatorio')}<small>Relatório</small></a>
     </div>
     <nav class="separadores separadores-ficha" aria-label="Secções do cliente">
-      ${separadores.map(([k, t, ic], i) => html`<a href="#/cliente/${c.id}?tab=${k}" class="${k === tab ? 'ativo' : ''} ${i >= PRINCIPAIS ? 'sec-extra' : ''}"><span aria-hidden="true">${ic}</span> ${t}</a>`)}
+      ${separadores.map(([k, t, ic], i) => html`<a href="#/cliente/${c.id}?tab=${k}" class="${k === tab ? 'ativo' : ''} ${i >= PRINCIPAIS ? 'sec-extra' : ''}">${icone(ic)}${t}</a>`)}
       <button type="button" class="sep-mais ${secundarioAtivo ? 'ativo' : ''}" id="sep-mais" aria-haspopup="dialog">
-        ${secundarioAtivo ? html`<span aria-hidden="true">${atual[2]}</span> ${atual[1]}` : 'Mais'} ▾</button>
+        ${icone(secundarioAtivo ? atual[2] : 'mais')}${secundarioAtivo ? atual[1] : 'Mais'}</button>
     </nav>
     <section id="corpo" class="corpo-${atual[0]}"></section>`;
 
   // "Mais": grelha com todas as secções (toque grande, com ícones).
   el.querySelector('#sep-mais').onclick = () => {
     const d = dialogo('Secções do cliente', html`<div class="grelha-seccoes">
-      ${separadores.map(([k, t, ic]) => html`<a href="#/cliente/${c.id}?tab=${k}" class="${k === tab ? 'ativo' : ''}"><span aria-hidden="true">${ic}</span>${t}</a>`)}
+      ${separadores.map(([k, t, ic]) => html`<a href="#/cliente/${c.id}?tab=${k}" class="${k === tab ? 'ativo' : ''}">${icone(ic)}${t}</a>`)}
     </div>`, { semAcoes: true });
     d.querySelectorAll('.grelha-seccoes a').forEach((a) => a.addEventListener('click', () => d.fechar()));
   };

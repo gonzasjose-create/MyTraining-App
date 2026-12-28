@@ -68,7 +68,7 @@ export function agendar({ cliente_id, data, hora, duracao_min, tipo, plano_sessa
         }
       }
       ids.push(inserir('sessoes', {
-        cliente_id, data: d, hora_inicio: `${d}T${hora}:00`, duracao_seg: duracao_min * 60,
+        cliente_id, data: d, hora_inicio: `${d}T${hora}:00`, duracao_seg: duracao_min * 60, duracao_prevista_min: duracao_min,
         tipo: tipo === 'treino' && !psId ? 'livre' : tipo, estado: 'agendada',
         plano_id, plano_sessao_id: psId, semana, desconta_pacote: tipo === 'reavaliacao' ? 0 : 1, notas,
       }));
@@ -81,7 +81,7 @@ export function agendar({ cliente_id, data, hora, duracao_min, tipo, plano_sessa
 // Remarcar: guarda a data/hora ORIGINAL (a primeira) em remarcada_de.
 export function remarcar(id, data, hora, duracao_min) {
   const s = um('SELECT * FROM sessoes WHERE id = ?', [id]);
-  const dados = { data, hora_inicio: `${data}T${hora}:00`, duracao_seg: duracao_min * 60, remarcada_de: s.remarcada_de ?? s.hora_inicio };
+  const dados = { data, hora_inicio: `${data}T${hora}:00`, duracao_seg: duracao_min * 60, duracao_prevista_min: duracao_min, remarcada_de: s.remarcada_de ?? s.hora_inicio };
   // Se for do plano, atualiza a semana do plano para a nova data.
   if (s.plano_id) {
     const p = obterPlano(s.plano_id);

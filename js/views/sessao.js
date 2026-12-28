@@ -1,12 +1,16 @@
 // Sessão: Modo Treino (em curso, registo em tempo real) e edição depois de terminada.
 // Ambos leem e escrevem o MESMO registo (repo-sessoes.js); não há dados paralelos.
 import * as rs from '../repo-sessoes.js';
+import { comDadosFrescos } from '../db.js';
+import { somarDias } from '../analise.js';
 import { verificarContraindicacao, def } from '../repo.js';
 import { pacoteParaData } from '../repo-pacotes.js';
 import { epley } from '../calc.js';
-import { DEFINICOES_PADRAO, ESTADOS_SESSAO, TIPOS_SESSAO } from '../catalogos.js';
-import { html, raw, data, num, tempo, lerNum, lerTempo, aviso, Validador, mostrarErros, lerForm } from '../util.js';
-import { cabecalho, etiqueta, dialogo, confirmar, campo } from './ui.js';
+import { DEFINICOES_PADRAO, ESTADOS_SESSAO, TIPOS_SESSAO, PASSOS_CARGA } from '../catalogos.js';
+import { html, raw, data, num, numCarga, tempo, lerNum, lerTempo, aviso, Validador, mostrarErros, lerForm } from '../util.js';
+import { cabecalho, etiqueta, dialogo, confirmar, campo, folhaAcoes } from './ui.js';
+import { criarRoleta } from './roleta.js';
+import { icone } from '../icones.js';
 import { dialogoEscolherExercicio } from './escolher-exercicio.js';
 import { ir } from '../app.js';
 import { acoesAgendada } from './agenda.js';
@@ -19,6 +23,7 @@ import { confirmarLigacao, dialogoDescansosGrupo } from './planos.js';
 
 const cfgTreino = () => ({ ...DEFINICOES_PADRAO.modo_treino, ...def('modo_treino') });
 const etiquetasDisp = () => def('etiquetas');
+const somarDia = (iso) => somarDias(iso, 1);
 
 // Estado da interface (não persistente): exercício em foco e passo de carga escolhido.
 let ui = { sessaoId: null, sexAtual: null, passo: null };
@@ -28,10 +33,10 @@ let sMem = null; // sessão em memória para o relógio
 const CHAVE_ATUAL = 'treino:atual';
 const idTreino = (s) => `${s.id}|${s.hora_inicio}`;
 function lerAtual(s) {
-  try { const a = JSON.parse(localStorage.getItem(CHAVE_ATUAL)); return a?.treino === idTreino(s) ? a.sexId : null; } catch { return null; }
+  try { const a = JSON.parse(localStorage.getItem(CHAVE_ATUAL)); return a?.treino === idTreino(s) ? a : null; } catch { return null; }
 }
 function gravarAtual(s, sexId) {
-  try { localStorage.setItem(CHAVE_ATUAL, JSON.stringify({ treino: idTreino(s), sexId })); } catch { /* sem storage */ }
+  try { localStorage.setItem(CHAVE_ATUAL, JSON.stringify({ treino: idTreino(s), sexId, passo: ui.passo })); } catch { /* sem storage */ }
 }
 const pendentes = (e) => e.series.filter((x) => x.estado === 'pendente').length;
 // Sem foco guardado: no grupo, o exercício com menos séries feitas (alternância A1, A2, A1…).
@@ -55,11 +60,17 @@ function seguinteDepois(s, e, serieId) {
   return { ex: outro || null, volta: true, membros };
 }
 
-export function vistaSessao(el, { sessaoId }) {
+export function vistaSessao(el, { sessaoId, terminar }) {
   const s = rs.obterSessao(+sessaoId);
   if (!s) return ir('/');
   if (s.estado === 'agendada') return vistaAgendada(el, s);
-  return s.estado === 'em_curso' ? vistaVivo(el, s) : vistaEdicao(el, s);
+  if (s.estado !== 'em_curso') return vistaEdicao(el, s);
+  const limpar = vistaVivo(el, s);
+  if (terminar) { // "Terminar agora" no aviso dos 5 minutos
+    history.replaceState(null, '', `#/sessao/${s.id}`);
+    dialogoTerminar(s);
+  }
+  return limpar;
 }
 
 // Sessão ainda agendada: as ações são as da agenda (iniciar, remarcar, falta, cancelar).
@@ -125,10 +136,10 @@ function largarWakeLock() {
 // ====================================================================== MODO TREINO
 function vistaVivo(el, s) {
   document.body.classList.add('modo-treino');
-  if (ui.sessaoId !== idTreino(s)) ui = { sessaoId: idTreino(s), sexAtual: lerAtual(s), passo: null };
+  if (ui.sessaoId !== idTreino(s)) ui = { sessaoId: idTreino(s), sexAtual: lerAtual(s)?.sexId ?? null, passo: lerAtual(s)?.passo ?? null };
   const render = () => {
     const s2 = rs.obterSessao(s.id);
-    if (!s2 || s2.estado !== 'em_curso') return void (location.hash = s2 ? `#/sessao/${s.id}` : '#/');
+    if (!s2 || s2.estado !== 'em_curso') return ir(s2 ? `/sessao/${s.id}` : '/');
     desenharVivo(el, s2, render);
   };
   desenharVivo(el, s, render);
@@ -153,13 +164,13 @@ function tick() {
   const barra = document.getElementById('descanso');
   if (!barra) return;
   const d = descanso();
-  if (!d || d.sessaoId !== idTreino(sMem)) { barra.hidden = true; return; }
+  if (!d || d.sessaoId !== idTreino(sMem)) { barra.hidden = true; document.getElementById('desc-controlos').hidden = true; return; }
   const restante = d.fim ? Math.ceil((d.fim - Date.now()) / 1000) : d.restantePausa;
   barra.hidden = false;
   barra.classList.toggle('fim', restante <= 0);
   barra.classList.toggle('pausado', !d.fim);
-  barra.querySelector('#desc-t').textContent = restante > 0 ? tempo(restante) : 'Pronto ✓';
-  barra.querySelector('[data-acao="desc-pausa"]').textContent = d.fim ? '⏸' : '▶';
+  barra.querySelector('#desc-t').textContent = restante > 0 ? tempo(restante) : 'Pronto';
+  document.querySelector('#desc-controlos [data-acao="desc-pausa"]').textContent = d.fim ? 'Pausar' : 'Retomar';
   if (restante <= 0 && !d.avisado) { sinalFimDescanso(); gravarDescanso({ ...d, avisado: true }); }
   if (restante < -8) gravarDescanso(null);
 }
@@ -172,6 +183,11 @@ function iniciarDescanso(seg, serieId = null) {
 }
 
 // ---------------------------------------------------------------- Desenho
+// Estrutura (visual estilo iOS): cabeçalho com relógios · um exercício em foco · lista recolhida dos
+// exercícios · rodapé fixo com UMA ação principal. O resto está em folhas ("Mais" e "Opções do treino").
+let roleta = null; // roleta de carga da série em edição
+const ecraLargo = () => window.matchMedia('(min-width: 900px)').matches;
+
 function desenharVivo(el, s, render) {
   sMem = s;
   const cfg = cfgTreino();
@@ -181,56 +197,54 @@ function desenharVivo(el, s, render) {
   gravarAtual(s, ui.sexAtual);
   // Supersérie: rótulos A1/A2… e o exercício "a seguir" (destacado na lista).
   const rot = rotulosGrupos(s.exercicios);
-  const editarId = atual?.series.find((x) => x.estado === 'pendente')?.id;
-  const aSeguir = atual?.grupo_id != null && editarId ? seguinteDepois(s, atual, editarId).ex : null;
-  const proxId = aSeguir && aSeguir.id !== atual.id ? aSeguir.id : null;
+  const editar = atual?.series.find((x) => x.estado === 'pendente');
+  const aSeguir = atual?.grupo_id != null && editar ? seguinteDepois(s, atual, editar.id).ex : null;
+  const reav = s.tipo === 'reavaliacao';
   const feitas = s.exercicios.reduce((n, e) => n + e.series.filter((x) => x.estado === 'feita').length, 0);
   const total = s.exercicios.reduce((n, e) => n + e.series.length, 0);
 
   el.innerHTML = html`
-    <div class="vivo-topo">
-      <a class="voltar" href="#/cliente/${s.cliente_id}?tab=sessoes" aria-label="Sair (o treino continua em curso)" title="Sair — o treino continua em curso">‹</a>
-      <div class="vivo-info"><strong>${s.cliente_nome}</strong>
-        <small>${s.plano_sessao_nome || TIPOS_SESSAO[s.tipo]}${s.semana ? ` · S${s.semana}` : ''} · ${feitas}/${total} séries</small></div>
-      <div class="relogio ${s.pausado_desde ? 'pausado' : ''}" id="relogio" aria-live="off">${tempo(rs.decorridoSeg(s))}</div>
-      <button class="btn btn-sec btn-icone-g" data-acao="pausa" aria-label="${s.pausado_desde ? 'Retomar' : 'Pausar'}">${s.pausado_desde ? '▶' : '⏸'}</button>
-      <button class="btn btn-terminar" data-acao="terminar">Terminar</button>
-    </div>
-    <div class="descanso" id="descanso" hidden>
-      <span>Descanso</span><strong id="desc-t">0:00</strong>
-      <button class="btn btn-sec btn-peq" data-acao="desc-menos">−15</button>
-      <button class="btn btn-sec btn-peq" data-acao="desc-mais">+15</button>
-      <button class="btn btn-sec btn-peq" data-acao="desc-pausa">⏸</button>
-      <button class="btn btn-sec btn-peq" data-acao="desc-saltar">Saltar</button>
-    </div>
-    ${s.pausado_desde ? html`<div class="caixa caixa-aviso">Sessão em pausa — o tempo não está a contar.</div>` : ''}
+    <header class="vt-topo">
+      <div class="vt-topo-linha">
+        <a class="vt-voltar" href="#/cliente/${s.cliente_id}?tab=sessoes" aria-label="Sair (o treino continua em curso)" title="Sair — o treino continua em curso">${icone('voltar')}</a>
+        <div class="vt-quem"><strong>${s.cliente_nome}</strong>
+          <small>${reav ? TIPOS_SESSAO[s.tipo] : `${s.plano_sessao_nome || TIPOS_SESSAO[s.tipo]} · ${feitas}/${total}`}</small></div>
+        <button class="vt-descanso" id="descanso" data-acao="desc-abrir" aria-label="Descanso: mostrar controlos" aria-expanded="false" hidden>${icone('descanso')}<span id="desc-t">0:00</span></button>
+        <div class="vt-relogio ${s.pausado_desde ? 'pausado' : ''}" id="relogio" role="timer" aria-live="off" aria-label="Tempo de treino">${tempo(rs.decorridoSeg(s))}</div>
+        <button class="vt-icone" data-acao="menu-treino" aria-label="Opções do treino">${icone('mais')}</button>
+      </div>
+      <div class="vt-desc-controlos" id="desc-controlos" hidden>
+        <button data-acao="desc-menos">−15 s</button><button data-acao="desc-mais">+15 s</button>
+        <button data-acao="desc-pausa">Pausar</button><button data-acao="desc-saltar">Saltar</button>
+      </div>
+    </header>
+    ${s.pausado_desde ? html`<button class="vt-aviso" data-acao="pausa">${icone('iniciar')} Em pausa · toca para retomar</button>` : ''}
 
-    ${s.tipo === 'reavaliacao'
-      ? blocoReavaliacao(s)
-      : html`<div class="vivo-lista">
-          ${s.exercicios.map((e) => (e.id === ui.sexAtual
-            // No tablet, o exercício atual aparece também na lista da esquerda (marcado) e o cartão à direita.
-            ? html`${cartaoFechado(s, e, true, rot)}${cartaoAtual(s, e, cfg, rot, aSeguir)}`
-            : cartaoFechado(s, e, false, rot, e.id === proxId)))}
-          ${s.exercicios.length ? '' : html`<p class="ajuda centro">Sessão livre: acrescenta os exercícios à medida que avanças.</p>`}
-        </div>
-        <button class="btn btn-sec btn-largo" data-acao="add-ex">+ Acrescentar exercício</button>`}
-
-    ${checkinSemana(s.cliente_id) ? '' : html`<button class="btn btn-sec btn-largo" data-acao="checkin">📝 Check-in da semana (30 s)</button>`}
-    <div class="cartao">
-      <h3>Notas da sessão <small>(privadas)</small></h3>
-      <textarea id="notas-sessao" rows="2" placeholder="Como correu, sono, energia…">${s.notas ?? ''}</textarea>
-      ${chips(s.etiquetas, 'sessao')}
+    <div class="vt-corpo ${reav || !s.exercicios.length ? 'vt-simples' : ''}">
+      ${reav ? blocoReavaliacao(s) : html`
+        ${atual ? cartaoAtual(s, atual, cfg, rot, aSeguir) : html`<section class="vt-cartao vt-vazio"><p>Sessão livre: acrescenta os exercícios à medida que avanças.</p>
+          <button class="btn btn-sec" data-acao="add-ex">${icone('acrescentar')} Acrescentar exercício</button></section>`}
+        ${s.exercicios.length ? listaExercicios(s, rot, aSeguir && aSeguir.id !== atual.id ? aSeguir.id : null) : ''}`}
     </div>
-    <div class="botoes vivo-rodape">
-      <button class="btn btn-sec" data-acao="mostrar-cliente" title="Mostra a evolução ao cliente; voltar ao treino pede o PIN">👁 Mostrar ao cliente</button>
-      <button class="btn btn-sec" data-acao="cancelar-treino">Cancelar treino</button>
-    </div>
-    <button class="btn btn-grande btn-terminar" data-acao="terminar">■ Terminar treino</button>`;
+    ${rodape(s, atual, editar)}`;
 
+  montarRoleta(el, cfg, editar);
   ligarEventosVivo(el, s, render);
   tick();
-  el.querySelector('.ex-atual')?.scrollIntoView({ block: 'nearest' });
+}
+
+// Uma só ação principal, ao alcance do polegar.
+function rodape(s, atual, editar) {
+  const resist = atual?.tipo_registo === 'resistencia';
+  const outro = !editar && s.exercicios.find((x) => x.estado === 'pendente');
+  let principal;
+  if (s.tipo === 'reavaliacao')
+    principal = s.avaliacao_id ? html`<button class="vt-principal" data-acao="terminar">Terminar treino</button>` : '';
+  else if (editar) principal = html`<button class="vt-principal" data-acao="concluir">${icone('visto')} ${resist ? 'Concluído' : 'Série concluída'}</button>`;
+  else if (outro) principal = html`<button class="vt-principal" data-acao="selecionar" data-sex="${outro.id}">Seguinte: ${outro.nome}</button>`;
+  else principal = html`<button class="vt-principal" data-acao="terminar">Terminar treino</button>`;
+  if (!principal) return ''; // reavaliação sem ficha: a ação principal é "Abrir ficha de testes"
+  return html`<footer class="vt-pe">${atual && s.tipo !== 'reavaliacao' ? html`<button class="vt-mais" data-acao="mais" data-sex="${atual.id}">${icone('mais')}<span>Mais</span></button>` : ''}${principal}</footer>`;
 }
 
 function chips(lista, alvo, ids = {}) {
@@ -240,21 +254,34 @@ function chips(lista, alvo, ids = {}) {
   )}</div>`;
 }
 
-const textoSerie = (x) =>
-  [x.carga_kg != null ? `${num(x.carga_kg)} kg` : null, x.reps != null ? `× ${x.reps}` : null, x.rpe != null ? `RPE ${num(x.rpe)}` : null].filter(Boolean).join(' ') || '—';
-const textoPlano = (x) =>
-  x.plan_texto || [x.plan_carga_kg != null ? `${num(x.plan_carga_kg)} kg` : null, x.plan_reps != null ? `× ${x.plan_reps}` : null, x.plan_rpe != null ? `RPE ${num(x.plan_rpe)}` : null].filter(Boolean).join(' ');
+// "40 kg × 6 · RPE 8"; sem carga: "6 reps · RPE 8".
+const textoCargaReps = (kg, reps, rpe) =>
+  [[kg != null ? `${numCarga(kg)} kg` : '', reps != null ? (kg != null ? `× ${reps}` : `${reps} reps`) : ''].filter(Boolean).join(' '), rpe != null ? `RPE ${num(rpe)}` : ''].filter(Boolean).join(' · ');
+const textoSerie = (x) => textoCargaReps(x.carga_kg, x.reps, x.rpe) || '—';
+const textoPlano = (x) => x.plan_texto || textoCargaReps(x.plan_carga_kg, x.plan_reps, x.plan_rpe);
+const cargaReps = (x) => (x.carga_kg != null ? `${numCarga(x.carga_kg)}×${x.reps}` : `${x.reps} reps`);
 
-function cartaoFechado(s, e, marcador = false, rot = new Map(), seguinte = false) {
-  const f = e.series.filter((x) => x.estado === 'feita').length;
-  const icone = marcador ? '▶' : e.estado === 'feito' ? '✓' : e.estado === 'saltado' ? '—' : '○';
-  const r = rot.get(e.id);
-  return html`<button class="ex-fechado estado-${e.estado} ${marcador ? 'ex-marcador' : ''} ${r ? 'em-grupo' : ''} ${seguinte ? 'a-seguir' : ''}" data-acao="selecionar" data-sex="${e.id}" ${marcador ? raw('aria-current="true"') : ''}>
-    <span class="ex-icone">${icone}</span>${r ? html`<span class="rotulo-grupo">${rotulo(r)}</span>` : ''}<span class="ex-nome">${e.nome}${seguinte ? html` <span class="tag tag-seguir">a seguir</span>` : ''}</span><span class="ex-cont">${f}/${e.series.length}</span>
-  </button>`;
+// Lista compacta de exercícios: recolhida no telemóvel; sempre aberta (à esquerda) no tablet.
+function listaExercicios(s, rot, proxId) {
+  const feitos = s.exercicios.filter((e) => e.estado !== 'pendente').length;
+  return html`<details class="vt-lista" ${ecraLargo() || ui.listaAberta ? raw('open') : ''}>
+    <summary>${icone('lista')}<span>Exercícios</span><small>${feitos} de ${s.exercicios.length}</small>${icone('seguinte', 'seta')}</summary>
+    <div class="vt-grupo">
+      ${s.exercicios.map((e) => {
+        const f = e.series.filter((x) => x.estado === 'feita').length;
+        const r = rot.get(e.id);
+        const atual = e.id === ui.sexAtual;
+        return html`<button class="vt-ex estado-${e.estado} ${atual ? 'atual' : ''}" data-acao="selecionar" data-sex="${e.id}" ${atual ? raw('aria-current="true"') : ''}>
+          <span class="vt-estado">${e.estado === 'feito' ? icone('visto') : e.estado === 'saltado' ? '–' : ''}</span>
+          <span class="ex-nome">${r ? html`<b class="vt-rotulo">${rotulo(r)}</b> ` : ''}${e.nome}${e.id === proxId ? html` <small>a seguir</small>` : ''}</span>
+          <span class="ex-cont">${f}/${e.series.length}</span></button>`;
+      })}
+      <button class="vt-ex vt-acrescentar" data-acao="add-ex"><span class="vt-estado">${icone('acrescentar')}</span><span class="ex-nome">Acrescentar exercício</span></button>
+    </div>
+  </details>`;
 }
 
-// Faixa da supersérie no cartão atual: posição na ronda e o que vem a seguir (toque = descansos / desligar).
+// Linha da supersérie no cartão: posição na ronda e o que vem a seguir (toque = descansos / desligar).
 function faixaGrupo(s, e, rot, aSeguir) {
   const r = rot.get(e.id);
   if (!r) return '';
@@ -262,146 +289,113 @@ function faixaGrupo(s, e, rot, aSeguir) {
   const ra = aSeguir && rot.get(aSeguir.id);
   const ultimo = membros[membros.length - 1];
   const fimRonda = `fim da ronda${ultimo.descanso_apos_seg ? ` · descanso ${tempo(ultimo.descanso_apos_seg)}` : ''}`;
-  const texto = !aSeguir || aSeguir.grupo_id !== e.grupo_id ? `Última série da supersérie${aSeguir ? ` · depois: ${aSeguir.nome}` : ''}`
-    : aSeguir.id === e.id ? `Só falta ${rotulo(r)}: continua sozinho · ${fimRonda}`
-    : `A seguir: ${rotulo(ra)} · ${aSeguir.nome} · ${ra.n > r.n ? (e.descanso_apos_seg ? `descanso ${tempo(e.descanso_apos_seg)}` : 'sem descanso') : fimRonda}`;
-  return html`<button type="button" class="faixa-grupo" data-acao="grupo-cfg" data-sex="${e.id}" aria-label="Descansos da supersérie">
-    <span>⛓ ${nomeGrupo(membros.length)} ${r.letra} · ${membros.map((m) => rotulo(rot.get(m.id))).join(' + ')}</span>
-    <small>${texto}</small>
-  </button>`;
+  const texto = !aSeguir || aSeguir.grupo_id !== e.grupo_id ? `última série${aSeguir ? ` · depois: ${aSeguir.nome}` : ''}`
+    : aSeguir.id === e.id ? `só falta ${rotulo(r)} · ${fimRonda}`
+    : `a seguir ${rotulo(ra)} ${aSeguir.nome} · ${ra.n > r.n ? (e.descanso_apos_seg ? `descanso ${tempo(e.descanso_apos_seg)}` : 'sem descanso') : fimRonda}`;
+  return html`<button type="button" class="faixa-grupo vt-faixa" data-acao="grupo-cfg" data-sex="${e.id}" aria-label="Descansos da supersérie">
+    ${icone('ligar')}<small>${nomeGrupo(membros.length)} ${r.letra}: ${texto}</small></button>`;
 }
 
 function cartaoAtual(s, e, cfg, rot = new Map(), aSeguir = null) {
-  const seg = s.exercicios[s.exercicios.indexOf(e) + 1];
-  const ligadoAoSeguinte = seg && e.grupo_id != null && seg.grupo_id === e.grupo_id;
   const resist = e.tipo_registo === 'resistencia';
   const hist = resist ? { ultima: null, melhor: null } : rs.historicoExercicio(s.cliente_id, e.exercicio_id, s.id);
   const ci = verificarContraindicacao(s.cliente_id, e.exercicio_id);
   const editar = e.series.find((x) => x.estado === 'pendente');
   const melhorValor = hist.melhor?.valor ?? null;
-  const ultima = hist.ultima;
+  const notas = [e.substituido_nome && `Substitui ${e.substituido_nome}`, e.notas_plano && `Plano: ${e.notas_plano}`, e.notas].filter(Boolean);
 
-  return html`<section class="cartao ex-atual" data-sex="${e.id}">
-    <div class="cartao-cab">
-      <h2>${rot.get(e.id) ? html`<span class="rotulo-grupo">${rotulo(rot.get(e.id))}</span> ` : ''}${e.nome}</h2>
-      <div class="botoes">
-        <button class="btn btn-sec btn-icone" data-acao="mover" data-dir="-1" data-sex="${e.id}" aria-label="Subir">↑</button>
-        <button class="btn btn-sec btn-icone" data-acao="mover" data-dir="1" data-sex="${e.id}" aria-label="Descer">↓</button>
-      </div>
-    </div>
+  return html`<section class="vt-cartao ex-atual" data-sex="${e.id}">
+    <h2>${rot.get(e.id) ? html`<span class="vt-rotulo">${rotulo(rot.get(e.id))}</span> ` : ''}${e.nome}</h2>
     ${faixaGrupo(s, e, rot, aSeguir)}
-    ${e.substituido_nome ? html`<p class="ajuda">Substitui: ${e.substituido_nome}</p>` : ''}
-    ${e.notas_plano ? html`<p class="ajuda">Plano: ${e.notas_plano}</p>` : ''}
-    ${ci.contraindicado ? html`<div class="caixa ${ci.nivel === 'evitar' ? 'caixa-alerta' : 'caixa-aviso'}"><strong>⚠ ${ci.nivel === 'evitar' ? 'Contraindicado' : 'Adaptar'}</strong>
-      ${ci.alternativas.length ? html` — alternativas: ${ci.alternativas.map((a) => a.nome).join(', ')}` : ''}</div>` : ''}
-    ${!resist ? html`<div class="referencias">
-      <div><span>Última${ultima ? ` (${data(ultima.data).slice(0, 5)})` : ''}</span><strong>${ultima ? ultima.series.map((x) => (x.carga_kg != null ? `${num(x.carga_kg)}×${x.reps}` : `${x.reps} reps`)).join(' · ') : '—'}</strong>
-        ${ultima?.series.some((x) => x.rpe) ? html`<small>RPE ${ultima.series.filter((x) => x.rpe).map((x) => num(x.rpe)).join('/')}</small>` : ''}</div>
-      <div><span>Melhor 1RM est.</span><strong>${hist.melhor ? `${num(hist.melhor.valor)} kg` : '—'}</strong>
-        ${hist.melhor ? html`<small>${num(hist.melhor.carga)}×${hist.melhor.reps} · ${data(hist.melhor.data).slice(0, 5)}${hist.melhor.fonte === 'avaliação' ? ' (aval.)' : ''}</small>` : ''}</div>
-    </div>` : ''}
-
-    <div class="series">
-      ${e.series.map((x) => (editar && x.id === editar.id ? editorSerie(s, e, x, cfg, melhorValor, resist) : linhaSerie(x, melhorValor, resist)))}
+    ${notas.length ? html`<p class="vt-nota">${notas.join(' · ')}</p>` : ''}
+    ${ci.contraindicado ? html`<details class="vt-contra ${ci.nivel === 'evitar' ? 'evitar' : ''}"><summary>${icone('alerta')} ${ci.nivel === 'evitar' ? 'Contraindicado' : 'Adaptar'} para este cliente</summary>
+      <p>${ci.alternativas.length ? `Alternativas: ${ci.alternativas.map((a) => a.nome).join(', ')}` : 'Sem alternativas na biblioteca.'}</p></details>` : ''}
+    ${editar ? editorSerie(e, editar, hist, resist) : html`<p class="vt-completo">${icone('visto')} Exercício completo</p>`}
+    <div class="vt-series">
+      ${e.series.map((x) => linhaSerie(x, melhorValor, resist, x.id === editar?.id))}
+      <button class="vt-serie vt-acrescentar" data-acao="add-serie" data-sex="${e.id}"><span class="n">${icone('acrescentar')}</span><span class="t">Série extra</span></button>
     </div>
-
-    <div class="botoes ex-acoes">
-      <button class="btn btn-sec btn-peq" data-acao="add-serie" data-sex="${e.id}">+ Série</button>
-      <button class="btn btn-sec btn-peq" data-acao="substituir" data-sex="${e.id}">⇄ Substituir</button>
-      ${e.estado === 'pendente' ? html`<button class="btn btn-sec btn-peq" data-acao="saltar-ex" data-sex="${e.id}">Saltar exercício</button>` : ''}
-      ${e.plano_exercicio_id ? '' : html`<button class="btn btn-sec btn-peq" data-acao="remover-ex" data-sex="${e.id}">Remover</button>`}
-      ${seg && !ligadoAoSeguinte ? html`<button class="btn btn-sec btn-peq" data-acao="ligar" data-sex="${e.id}" title="Alternar série a série com ${seg.nome}">⛓ Supersérie com ${seg.nome}</button>` : ''}
-    </div>
-    <details class="mais-serie" ${e.notas || e.etiquetas.length ? raw('open') : ''}>
-      <summary>Nota e etiquetas do exercício${e.notas || e.etiquetas.length ? ' •' : ''}</summary>
-      <input class="nota-ex" data-nota-ex="${e.id}" value="${e.notas ?? ''}" placeholder="Nota do exercício…">
-      ${chips(e.etiquetas, 'exercicio', { sex: e.id })}
-    </details>
   </section>`;
 }
 
-// Botão de eliminar (à esquerda da linha, longe dos botões de concluir/editar).
-const btnEliminar = (x) => html`<button class="btn-lixo" data-acao="eliminar" data-serie="${x.id}" aria-label="Eliminar série ${x.n}" title="Eliminar série">🗑</button>`;
-
-function linhaSerie(x, melhor, resist) {
-  if (x.estado === 'pendente')
-    return html`<div class="serie-linha pendente">${btnEliminar(x)}<span class="n">${x.n}</span><span>${textoPlano(x) || 'por fazer'}</span></div>`;
-  if (x.estado === 'saltada')
-    return html`<div class="serie-linha saltada">${btnEliminar(x)}<span class="n">${x.n}</span><span>saltada</span>
-      <button class="btn btn-sec btn-icone" data-acao="reabrir" data-serie="${x.id}" aria-label="Reabrir">↺</button></div>`;
-  const r = !resist && x.qualidade >= 1 && !x.aquecimento ? epley(x.carga_kg, x.reps) : null;
+// Linha simples de uma série; tocar abre a folha com "Editar" e "Eliminar".
+function linhaSerie(x, melhor, resist, atual = false) {
+  const r = !resist && x.estado === 'feita' && x.qualidade >= 1 && !x.aquecimento ? epley(x.carga_kg, x.reps) : null;
   const pr = r && melhor != null && r.valor > melhor;
-  const txt = resist ? [x.duracao_seg ? tempo(x.duracao_seg) : null, x.distancia_m ? `${num(x.distancia_m / 1000, 2)} km` : null, x.fc_media ? `${x.fc_media} bpm` : null, x.rpe ? `RPE ${num(x.rpe)}` : null].filter(Boolean).join(' · ') : textoSerie(x);
-  return html`<div class="serie-linha feita">${btnEliminar(x)}<span class="n">✓ ${x.n}</span>
-    <span>${txt}${r ? html` <small>· 1RM ${num(r.valor)}</small>` : ''}${pr ? html` <span class="tag tag-pr">PR</span>` : ''}
-      ${x.aquecimento ? html` <span class="tag">aquec.</span>` : ''}${x.qualidade === 0 ? html` <span class="tag tag-aviso">técnica 0</span>` : ''}${x.dor ? html` <span class="tag tag-alerta">dor${x.dor_local ? `: ${x.dor_local}` : ''}</span>` : ''}
-      ${x.notas ? html`<br><small>${x.notas}</small>` : ''}</span>
-    <button class="btn btn-sec btn-icone" data-acao="reabrir" data-serie="${x.id}" aria-label="Editar série">✎</button></div>`;
+  const feito = resist ? [x.duracao_seg ? tempo(x.duracao_seg) : null, x.distancia_m ? `${num(x.distancia_m / 1000, 2)} km` : null, x.fc_media ? `${x.fc_media} bpm` : null, x.rpe ? `RPE ${num(x.rpe)}` : null].filter(Boolean).join(' · ') : textoSerie(x);
+  const texto = atual ? 'agora' : x.estado === 'saltada' ? 'saltada' : x.estado === 'pendente' ? textoPlano(x) || 'por fazer' : feito;
+  const marcas = [x.aquecimento && 'aquec.', x.estado === 'feita' && x.qualidade === 0 && 'técnica 0', x.dor && `dor${x.dor_local ? `: ${x.dor_local}` : ''}`, x.notas && 'nota'].filter(Boolean).join(' · ');
+  return html`<button class="vt-serie ${x.estado} ${atual ? 'atual' : ''}" data-acao="linha-serie" data-serie="${x.id}" aria-label="Série ${x.n}: ${texto}. Opções">
+    <span class="n">${x.estado === 'feita' ? icone('visto') : x.n}</span>
+    <span class="t">${texto}${marcas ? html` <small>${marcas}</small>` : ''}</span>
+    ${pr ? html`<span class="vt-pr">PR</span>` : ''}${r ? html`<small class="rm">1RM ${num(r.valor)}</small>` : ''}</button>`;
 }
 
-function ajuste(rotulo, campoNome, valor, unidade, im = 'decimal') {
-  return html`<div class="ajuste">
-    <span class="aj-rot">${rotulo}</span>
-    <button type="button" class="btn-aj" data-acao="menos" data-campo="${campoNome}" aria-label="Menos ${rotulo}">−</button>
-    <input class="aj-val" data-campo="${campoNome}" value="${valor == null ? '' : String(valor).replace('.', ',')}" inputmode="${im}" aria-label="${rotulo}">
-    <button type="button" class="btn-aj" data-acao="mais" data-campo="${campoNome}" aria-label="Mais ${rotulo}">+</button>
-    <span class="aj-uni">${unidade}</span>
+function ajuste(rotulo, campoNome, valor, im = 'decimal') {
+  return html`<div class="vt-ajuste">
+    <span>${rotulo}</span>
+    <button type="button" data-acao="menos" data-campo="${campoNome}" aria-label="Menos ${rotulo}">−</button>
+    <input data-campo="${campoNome}" value="${valor == null ? '' : String(valor).replace('.', ',')}" inputmode="${im}" aria-label="${rotulo}">
+    <button type="button" data-acao="mais-um" data-campo="${campoNome}" aria-label="Mais ${rotulo}">+</button>
   </div>`;
 }
 
-function editorSerie(s, e, x, cfg, melhor, resist) {
-  const totalSeries = e.series.length;
-  // Dor a um toque (sempre visível); nota e etiquetas recolhidas para não empurrar os botões.
-  const dor = html`<button type="button" class="chip ${x.dor ? 'ativo chip-dor' : ''}" data-acao="dor">⚠ Dor</button>`;
-  const comum = html`
-    <input data-campo="dor_local" value="${x.dor_local ?? ''}" placeholder="Onde dói?" ${x.dor ? '' : raw('hidden')}>
-    <details class="mais-serie" ${x.notas || x.etiquetas.length ? raw('open') : ''}>
-      <summary>Nota e etiquetas da série${x.notas || x.etiquetas.length ? ' •' : ''}</summary>
-      <input data-campo="notas" value="${x.notas ?? ''}" placeholder="Nota da série…">
-      ${chips(x.etiquetas, 'serie', { sex: e.id, serie: x.id })}
-    </details>`;
+// Campos da série que se editam noutra folha (dor, nota, aquecimento): guardados em inputs escondidos.
+const escondidos = (x) => html`<input type="hidden" data-campo="dor" value="${x.dor ? 1 : 0}"><input type="hidden" data-campo="dor_local" value="${x.dor_local ?? ''}">
+  <input type="hidden" data-campo="notas" value="${x.notas ?? ''}"><input type="hidden" data-campo="aquecimento" value="${x.aquecimento ? 1 : 0}">`;
 
+function editorSerie(e, x, hist, resist) {
+  const estado = [x.aquecimento && 'Aquecimento', x.dor && `Dor${x.dor_local ? `: ${x.dor_local}` : ''}`, x.notas && 'Nota', ...x.etiquetas].filter(Boolean);
+  const cab = html`<div class="vt-serie-cab"><strong>${resist ? 'Registo' : `Série ${x.n} de ${e.series.length}`}</strong>${estado.map((t) => html`<span class="vt-marca">${t}</span>`)}</div>`;
   if (resist)
-    return html`<div class="serie-editor" data-serie="${x.id}">
-      <div class="se-cab"><div><strong>${e.nome}</strong>${x.plan_texto ? html` <small>plano: ${x.plan_texto}</small>` : ''}</div>${btnEliminar(x)}</div>
+    return html`<div class="serie-editor vt-editor" data-serie="${x.id}">${cab}
+      ${x.plan_texto ? html`<p class="vt-nota">Plano: ${x.plan_texto}</p>` : ''}
       <div class="grelha-2">
-        ${campo(`dur_${x.id}`, 'Duração (m:ss ou h:mm:ss)', { valor: x.duracao_seg ? tempo(x.duracao_seg) : '', attrs: `data-campo="duracao" inputmode="numeric"` })}
+        ${campo(`dur_${x.id}`, 'Duração (m:ss)', { valor: x.duracao_seg ? tempo(x.duracao_seg) : '', attrs: `data-campo="duracao" inputmode="numeric"` })}
         ${campo(`dist_${x.id}`, 'Distância (km)', { tipo: 'number', valor: x.distancia_m ? x.distancia_m / 1000 : '', attrs: 'data-campo="distancia"' })}
         ${campo(`fc_${x.id}`, 'FC média (bpm)', { tipo: 'number', valor: x.fc_media, attrs: 'data-campo="fc_media"' })}
       </div>
-      ${ajuste('RPE', 'rpe', x.rpe, '/10')}
-      <div class="linha-q">${dor}</div>
-      <div class="acoes-serie"><button class="btn btn-sec" data-acao="saltar-serie">Saltar</button>
-        <button class="btn btn-concluir" data-acao="concluir">✓ Concluído</button></div>
-      ${comum}
-    </div>`;
+      ${ajuste('RPE', 'rpe', x.rpe)}${escondidos(x)}</div>`;
 
-  const ant = e.series.filter((y) => y.n < x.n && y.estado === 'feita').pop();
+  const { ultima, melhor } = hist;
+  const m = melhor?.valor ?? null;
   const r = x.qualidade >= 1 && !x.aquecimento ? epley(x.carga_kg, x.reps) : null;
-  return html`<div class="serie-editor" data-serie="${x.id}">
-    <div class="se-cab"><div><strong>Série ${x.n} de ${totalSeries}</strong>${textoPlano(x) ? html` <small>plano: ${textoPlano(x)}${x.plan_rir != null ? ` · RIR ${x.plan_rir}` : ''}</small>` : ''}</div>${btnEliminar(x)}</div>
-    ${ajuste('Carga', 'carga_kg', x.carga_kg, 'kg')}
-    <div class="passos" role="group" aria-label="Passo da carga">
-      ${[1, 2.5, 5].map((p) => html`<button type="button" class="chip ${ui.passo === p ? 'ativo' : ''}" data-acao="passo" data-v="${p}">±${num(p)}</button>`)}
+  return html`<div class="serie-editor vt-editor" data-serie="${x.id}">${cab}
+    <div class="vt-carga">
+      <div id="roleta"></div>
+      <input type="hidden" data-campo="carga_kg" value="${x.carga_kg ?? ''}">
+      <dl class="vt-refs">
+        <div><dt>Plano</dt><dd>${textoPlano(x) || '—'}${x.plan_rir != null ? html` <small>RIR ${x.plan_rir}</small>` : ''}</dd></div>
+        <div><dt>Última sessão${ultima ? ` · ${data(ultima.data).slice(0, 5)}` : ''}</dt><dd>${ultima ? ultima.series.map((y) => html`<span>${cargaReps(y)}</span>`) : '—'}</dd></div>
+        <div><dt>Melhor 1RM est.</dt><dd>${melhor ? `${num(melhor.valor)} kg` : '—'}</dd></div>
+        <div class="e1rm" id="e1rm" data-melhor="${m ?? ''}">${raw(textoE1rm(r, m))}</div>
+      </dl>
     </div>
-    ${ajuste('Reps', 'reps', x.reps, 'reps', 'numeric')}
-    ${ajuste('RPE', 'rpe', x.rpe, '/10')}
-    <div class="linha-q">
-      <label>RIR <input data-campo="rir" value="${x.rir ?? ''}" inputmode="numeric" class="input-curto"></label>
-      <div class="segmentado" role="group" aria-label="Qualidade técnica">
-        ${[0, 1, 2].map((q) => html`<button type="button" class="${x.qualidade === q ? 'ativo' : ''}" data-acao="qualidade" data-v="${q}" title="${['falha (não conta)', 'aceitável', 'boa'][q]}">Q${q}</button>`)}
-      </div>
-      ${dor}
-      <button type="button" class="chip ${x.aquecimento ? 'ativo' : ''}" data-acao="aquecimento" aria-pressed="${x.aquecimento ? 'true' : 'false'}" title="Série de aquecimento: fica registada, mas não conta para volume, recordes nem 1RM">Aquec.</button>
-    </div>
-    <div class="e1rm" id="e1rm" data-melhor="${melhor ?? ''}">${raw(textoE1rm(r, melhor))}</div>
-    <div class="acoes-serie">
-      ${ant ? html`<button class="btn btn-sec" data-acao="copiar">⧉ Copiar anterior</button>` : html`<span></span>`}
-      <button class="btn btn-sec" data-acao="saltar-serie">Saltar</button>
-      <button class="btn btn-concluir" data-acao="concluir">✓ Série concluída</button>
-    </div>
-    ${comum}
-  </div>`;
+    <div class="vt-passo" role="group" aria-label="Passo da carga em kg"><span>Passo</span>
+      <div class="vt-seg">${PASSOS_CARGA.map((p) => html`<button type="button" class="${ui.passo === p ? 'ativo' : ''}" aria-pressed="${ui.passo === p ? 'true' : 'false'}" data-acao="passo" data-v="${p}">${num(p, 2)}</button>`)}</div></div>
+    <div class="vt-campos">
+      ${ajuste('Reps', 'reps', x.reps, 'numeric')}
+      ${ajuste('RPE', 'rpe', x.rpe)}
+      ${ajuste('RIR', 'rir', x.rir, 'numeric')}
+      <div class="vt-passo" role="group" aria-label="Qualidade técnica"><span>Técnica</span>
+        <div class="vt-seg segmentado">${[[0, 'Falha'], [1, 'Aceitável'], [2, 'Boa']].map(([q, t]) => html`<button type="button" class="${x.qualidade === q ? 'ativo' : ''}" aria-pressed="${x.qualidade === q ? 'true' : 'false'}" data-acao="qualidade" data-v="${q}">${t}</button>`)}</div></div>
+    </div>${escondidos(x)}</div>`;
+}
+
+// Roleta da carga: 0 = peso corporal (sem carga). Só grava quando pára (onMudar).
+function montarRoleta(el, cfg, editar) {
+  roleta = null;
+  const alvo = el.querySelector('#roleta');
+  if (!alvo) return;
+  const campoCarga = el.querySelector('input[data-campo="carga_kg"]');
+  roleta = criarRoleta(alvo, {
+    valor: editar.carga_kg, min: cfg.roleta_min, max: cfg.roleta_max, passo: ui.passo, vibrar: cfg.vibrar_roleta,
+    rotulo: 'Carga em kg', unidade: 'kg', textoZero: 'sem carga',
+    onMudar(v) {
+      campoCarga.value = v ? String(v) : '';
+      campoCarga.dispatchEvent(new Event('input', { bubbles: true })); // segue o caminho normal: 1RM + gravação automática
+    },
+  });
 }
 
 // Devolve HTML (só números formatados e texto fixo — sem dados do utilizador).
@@ -424,14 +418,14 @@ function blocoReavaliacao(s) {
 
 // ---------------------------------------------------------------- Eventos
 function lerSerieDoEditor(ed) {
-  // Só inputs: os botões −/+ também têm data-campo.
+  // Só inputs: os botões −/+ também têm data-campo. A carga vem do input escondido que a roleta atualiza ao parar.
   const v = (c) => ed.querySelector(`input[data-campo="${c}"]`)?.value;
   const q = ed.querySelector('.segmentado .ativo');
   return {
     carga_kg: lerNum(v('carga_kg')), reps: lerNum(v('reps')), rpe: lerNum(v('rpe')), rir: lerNum(v('rir')),
     qualidade: q ? +q.dataset.v : 2,
-    aquecimento: ed.querySelector('[data-acao="aquecimento"]')?.classList.contains('ativo') ? 1 : 0,
-    dor: ed.querySelector('[data-acao="dor"]')?.classList.contains('ativo') ? 1 : 0,
+    aquecimento: +v('aquecimento') || 0,
+    dor: +v('dor') || 0,
     dor_local: v('dor_local')?.trim() || null, notas: v('notas')?.trim() || null,
     duracao_txt: v('duracao'), distancia_km: lerNum(v('distancia')), fc_media: lerNum(v('fc_media')),
   };
@@ -477,6 +471,16 @@ function ligarEventosVivo(el, s, render) {
       if (r.ok) rs.atualizarSerie(+ed.dataset.serie, r.campos);
     }, 350);
   };
+  // Grava já o que está no ecrã (antes de abrir uma folha ou de redesenhar).
+  const guardarJa = () => {
+    roleta?.fixar();
+    clearTimeout(guardarAtraso);
+    const ed = editor();
+    if (!ed) return;
+    const r = validarSerie(lerSerieDoEditor(ed), !!ed.querySelector('[data-campo="duracao"]'));
+    if (r.ok) rs.atualizarSerie(+ed.dataset.serie, r.campos);
+  };
+  const aoTopo = () => { document.getElementById('rolar').scrollTop = 0; };
   const atualizarE1rm = () => {
     const ed = editor();
     const alvo = ed?.querySelector('#e1rm');
@@ -522,23 +526,144 @@ function ligarEventosVivo(el, s, render) {
   };
   el.onchange = (ev) => {
     const t = ev.target;
-    if (t.id === 'notas-sessao') rs.atualizarSessao(s.id, { notas: t.value.trim() || null });
     if (t.dataset.notaEx) rs.notaExercicio(+t.dataset.notaEx, t.value.trim());
   };
+  const lista = el.querySelector('.vt-lista');
+  if (lista) lista.ontoggle = () => { if (!ecraLargo()) ui.listaAberta = lista.open; };
 
-  el.onclick = async (ev) => {
+  // As folhas ("Mais", linha da série, opções do treino) usam as mesmas ações dos botões do ecrã.
+  const acaoDe = (acao, dados = {}) => () => agir({ dataset: { acao, ...dados } });
+
+  function folhaMais(sexId) {
+    const s2 = rs.obterSessao(s.id);
+    const e = s2.exercicios.find((y) => y.id === sexId);
+    const i = s2.exercicios.indexOf(e);
+    const seg = s2.exercicios[i + 1];
+    const x = e.series.find((y) => y.estado === 'pendente');
+    const resist = e.tipo_registo === 'resistencia';
+    const ant = x && !resist && e.series.filter((y) => y.n < x.n && y.estado === 'feita').pop();
+    const ligado = seg && e.grupo_id != null && seg.grupo_id === e.grupo_id;
+    const dx = x && { serie: x.id }, de = { sex: e.id };
+    folhaAcoes(e.nome, [
+      { titulo: x && (resist ? 'Este registo' : `Série ${x.n}`), itens: x ? [
+        !resist && { texto: 'Série de aquecimento', detalhe: 'Não conta para volume, recordes nem 1RM', icone: 'aquecer', ligado: !!x.aquecimento, fn: acaoDe('aquecimento', dx) },
+        { texto: 'Dor, nota e etiquetas', detalhe: [x.dor && 'dor', x.notas && 'nota', ...x.etiquetas].filter(Boolean).join(' · '), icone: 'nota', fn: acaoDe('detalhe-serie', dx) },
+        ant && { texto: 'Copiar série anterior', detalhe: textoSerie(ant), icone: 'copiar', fn: acaoDe('copiar', dx) },
+        { texto: 'Saltar série', icone: 'saltar', fn: acaoDe('saltar-serie') },
+        { texto: 'Eliminar série', icone: 'lixo', perigo: true, fn: acaoDe('eliminar', dx) },
+      ] : [] },
+      { titulo: 'Exercício', itens: [
+        { texto: 'Série extra', icone: 'acrescentar', fn: acaoDe('add-serie', de) },
+        { texto: 'Nota e etiquetas do exercício', detalhe: [e.notas && 'nota', ...e.etiquetas].filter(Boolean).join(' · '), icone: 'nota', fn: acaoDe('detalhe-ex', de) },
+        { texto: 'Substituir exercício', icone: 'trocar', fn: acaoDe('substituir', de) },
+        seg && !ligado && { texto: 'Criar supersérie', detalhe: `com ${seg.nome}`, icone: 'ligar', fn: acaoDe('ligar', de) },
+        e.grupo_id != null && { texto: 'Descansos da supersérie', detalhe: 'ou desligar', icone: 'ligar', fn: acaoDe('grupo-cfg', de) },
+        i > 0 && { texto: 'Mover para cima', icone: 'subir', fn: acaoDe('mover', { ...de, dir: -1 }) },
+        seg && { texto: 'Mover para baixo', icone: 'descer', fn: acaoDe('mover', { ...de, dir: 1 }) },
+        e.estado === 'pendente' && { texto: 'Saltar exercício', icone: 'saltar', fn: acaoDe('saltar-ex', de) },
+        !e.plano_exercicio_id && { texto: 'Remover exercício', icone: 'lixo', perigo: true, fn: acaoDe('remover-ex', de) },
+      ] },
+    ]);
+  }
+  function folhaTreino() {
+    const s2 = rs.obterSessao(s.id);
+    folhaAcoes(s.cliente_nome, [
+      { itens: [
+        s.tipo !== 'reavaliacao' && { texto: 'Acrescentar exercício', icone: 'acrescentar', fn: acaoDe('add-ex') },
+        { texto: 'Notas e etiquetas da sessão', detalhe: [s2.notas && 'nota', ...s2.etiquetas].filter(Boolean).join(' · ') || 'Privadas', icone: 'nota', fn: acaoDe('detalhe-treino') },
+        !checkinSemana(s.cliente_id) && { texto: 'Check-in da semana', detalhe: '30 segundos', icone: 'visto', fn: acaoDe('checkin') },
+        { texto: 'Mostrar ao cliente', detalhe: 'Voltar ao treino pede o PIN', icone: 'cliente', fn: acaoDe('mostrar-cliente') },
+        { texto: 'Duração prevista', detalhe: `${rs.duracaoPrevista(s2)} min${rs.cfgFim().ativo ? ` · termina sozinho às ${rs.agoraLocal(new Date(rs.limiteMs(s2))).slice(11, 16)}` : ''}`, icone: 'descanso', fn: acaoDe('duracao') },
+        { texto: s2.pausado_desde ? 'Retomar o tempo' : 'Pausar o tempo', icone: s2.pausado_desde ? 'iniciar' : 'pausa', fn: acaoDe('pausa') },
+      ] },
+      { itens: [
+        { texto: 'Terminar treino', icone: 'terminar', fn: acaoDe('terminar') },
+        { texto: 'Cancelar treino', detalhe: 'Apaga o que foi registado', icone: 'lixo', perigo: true, fn: acaoDe('cancelar-treino') },
+      ] },
+    ]);
+  }
+  // Nota + etiquetas (e dor, nas séries). As etiquetas gravam ao tocar; o resto ao guardar.
+  function folhaDetalhe(titulo, { nota, onGuardar, etiquetas, ids = {}, serie = null }) {
+    const d = dialogo(titulo, html`
+      ${serie ? html`${campo('dor', 'Dor nesta série', { tipo: 'checkbox', valor: serie.dor, classe: 'campo-interruptor' })}
+        <div id="w-dor">${campo('dor_local', 'Onde dói?', { valor: serie.dor_local ?? '' })}</div>` : ''}
+      ${campo('nota', 'Nota (privada)', { tipo: 'textarea', valor: nota ?? '' })}
+      ${chips(etiquetas, 'detalhe', ids)}`, {
+      onSubmit(form) { onGuardar(form); render(); },
+      onFechar: () => render(),
+    });
+    const f = d.querySelector('form');
+    if (serie) { const sync = () => (d.querySelector('#w-dor').hidden = !f.dor.checked); f.dor.onchange = sync; sync(); }
+    d.addEventListener('click', (ev) => {
+      const b = ev.target.closest('[data-acao="etiqueta"]');
+      if (b) b.classList.toggle('ativo', rs.alternarEtiqueta(s.id, b.dataset.etiqueta, { sexId: ids.sex ?? null, serieId: ids.serie ?? null }));
+    });
+  }
+
+  el.onclick = (ev) => {
     desbloquearAudio();
     const b = ev.target.closest('[data-acao]');
-    if (!b) return;
+    if (b) agir(b);
+  };
+  // Ações que mudam de ecrã ou redesenham: primeiro grava-se o que está a ser editado.
+  const GRAVAR_ANTES = ['mais', 'menu-treino', 'linha-serie', 'selecionar', 'pausa', 'terminar', 'add-ex', 'add-serie', 'grupo-cfg'];
+  async function agir(b) {
     const acao = b.dataset.acao;
     const ed = editor();
+    if (GRAVAR_ANTES.includes(acao)) guardarJa();
 
     switch (acao) {
+      case 'mais':
+        return folhaMais(+b.dataset.sex);
+      case 'menu-treino':
+        return folhaTreino();
+      case 'duracao':
+        return void dialogo('Duração prevista', html`${campo('min', 'Minutos', { tipo: 'number', valor: rs.duracaoPrevista(rs.obterSessao(s.id)), ajuda: 'O treino termina sozinho quando passar esta duração mais o tempo extra (Definições).' })}`, {
+          onSubmit(form) {
+            const v = new Validador();
+            const min = v.numero('min', form.min.value, { min: 5, max: 360, inteiro: true, obrigatorio: true, nome: 'Duração', unidade: 'min' });
+            if (!v.ok) return mostrarErros(form, v.erros), false;
+            rs.definirDuracaoPrevista(s.id, min);
+            aviso('Duração prevista atualizada.');
+          },
+        });
+      case 'desc-abrir': {
+        const c = el.querySelector('#desc-controlos');
+        c.hidden = !c.hidden;
+        el.querySelector('#descanso').setAttribute('aria-expanded', String(!c.hidden));
+        return;
+      }
+      case 'linha-serie': {
+        const id = +b.dataset.serie;
+        const x = rs.obterSessao(s.id).exercicios.flatMap((e) => e.series).find((y) => y.id === id);
+        return void folhaAcoes(`Série ${x.n}`, [{ itens: [
+          x.estado !== 'pendente' && { texto: x.estado === 'feita' ? 'Editar série' : 'Retomar série', detalhe: x.estado === 'feita' ? textoSerie(x) : '', icone: 'editar', fn: acaoDe('reabrir', { serie: id }) },
+          { texto: 'Dor, nota e etiquetas', detalhe: [x.dor && `dor${x.dor_local ? `: ${x.dor_local}` : ''}`, x.notas, ...x.etiquetas].filter(Boolean).join(' · '), icone: 'nota', fn: acaoDe('detalhe-serie', { serie: id }) },
+          { texto: 'Eliminar série', icone: 'lixo', perigo: true, fn: acaoDe('eliminar', { serie: id }) },
+        ] }]);
+      }
+      case 'detalhe-serie': {
+        const id = +b.dataset.serie;
+        const e = rs.obterSessao(s.id).exercicios.find((y) => y.series.some((z) => z.id === id));
+        const x = e.series.find((y) => y.id === id);
+        return folhaDetalhe(`${e.nome} · série ${x.n}`, {
+          nota: x.notas, etiquetas: x.etiquetas, ids: { sex: e.id, serie: id }, serie: x,
+          onGuardar: (f) => rs.atualizarSerie(id, { dor: f.dor.checked ? 1 : 0, dor_local: f.dor.checked ? f.dor_local.value.trim() || null : null, notas: f.nota.value.trim() || null }),
+        });
+      }
+      case 'detalhe-ex': {
+        const e = rs.obterSessao(s.id).exercicios.find((y) => y.id === +b.dataset.sex);
+        return folhaDetalhe(e.nome, { nota: e.notas, etiquetas: e.etiquetas, ids: { sex: e.id }, onGuardar: (f) => rs.notaExercicio(e.id, f.nota.value.trim()) });
+      }
+      case 'detalhe-treino': {
+        const s2 = rs.obterSessao(s.id);
+        return folhaDetalhe('Notas da sessão', { nota: s2.notas, etiquetas: s2.etiquetas, onGuardar: (f) => rs.atualizarSessao(s.id, { notas: f.nota.value.trim() || null }) });
+      }
       case 'pausa':
         s.pausado_desde ? rs.retomarSessao(s.id) : rs.pausarSessao(s.id);
         return render();
       case 'terminar':
-        return dialogoTerminar(s, render);
+        return dialogoTerminar(rs.obterSessao(s.id));
       case 'checkin':
         return dialogoCheckin(obterCliente(s.cliente_id), render);
       case 'mostrar-cliente': {
@@ -553,19 +678,21 @@ function ligarEventosVivo(el, s, render) {
         return ir(`/cliente/${s.cliente_id}?tab=sessoes`);
       case 'selecionar':
         ui.sexAtual = +b.dataset.sex;
-        return render();
+        ui.listaAberta = false;
+        render();
+        return aoTopo();
       case 'mover':
         rs.moverExercicioSessao(+b.dataset.sex, +b.dataset.dir);
         return render();
       case 'menos':
-      case 'mais': {
+      case 'mais-um': {
         const input = ed.querySelector(`input[data-campo="${b.dataset.campo}"]`);
         const c = b.dataset.campo;
-        const passo = c === 'carga_kg' ? ui.passo : c === 'rpe' ? 0.5 : 1;
+        const passo = c === 'rpe' ? 0.5 : 1;
         let v = lerNum(input.value);
-        if (v == null || isNaN(v)) v = c === 'rpe' ? 7 : 0;
-        else v += acao === 'mais' ? passo : -passo;
-        const lim = { carga_kg: [0, 400], reps: [0, 100], rpe: [1, 10] }[c];
+        if (v == null || isNaN(v)) v = { rpe: 7, rir: 2, reps: 0 }[c];
+        else v += acao === 'mais-um' ? passo : -passo;
+        const lim = { reps: [0, 100], rpe: [1, 10], rir: [0, 10] }[c];
         v = Math.min(lim[1], Math.max(lim[0], Math.round(v * 100) / 100));
         input.value = String(v).replace('.', ',');
         atualizarE1rm();
@@ -574,43 +701,30 @@ function ligarEventosVivo(el, s, render) {
       }
       case 'passo':
         ui.passo = +b.dataset.v;
-        el.querySelectorAll('[data-acao="passo"]').forEach((x) => x.classList.toggle('ativo', x === b));
+        gravarAtual(s, ui.sexAtual);
+        roleta?.passo(ui.passo);
+        el.querySelectorAll('[data-acao="passo"]').forEach((x) => { x.classList.toggle('ativo', x === b); x.setAttribute('aria-pressed', String(x === b)); });
         return;
       case 'qualidade':
-        b.parentElement.querySelectorAll('button').forEach((x) => x.classList.toggle('ativo', x === b));
+        b.parentElement.querySelectorAll('button').forEach((x) => { x.classList.toggle('ativo', x === b); x.setAttribute('aria-pressed', String(x === b)); });
         atualizarE1rm();
         agendarGravacao();
         return;
-      case 'aquecimento':
-        b.classList.toggle('ativo');
-        b.setAttribute('aria-pressed', b.classList.contains('ativo'));
-        atualizarE1rm();
-        agendarGravacao();
-        return;
-      case 'dor': {
-        b.classList.toggle('ativo');
-        b.classList.toggle('chip-dor');
-        const local = ed.querySelector('input[data-campo="dor_local"]');
-        local.hidden = !b.classList.contains('ativo');
-        if (!local.hidden) local.focus();
-        agendarGravacao();
-        return;
+      case 'aquecimento': {
+        const x = rs.obterSessao(s.id).exercicios.flatMap((e) => e.series).find((y) => y.id === +b.dataset.serie);
+        rs.atualizarSerie(x.id, { aquecimento: x.aquecimento ? 0 : 1 });
+        return render();
       }
       case 'copiar': {
-        const e = s.exercicios.find((x) => x.series.some((y) => y.id === serieId()));
-        const atualS = e.series.find((y) => y.id === serieId());
-        const ant = e.series.filter((y) => y.n < atualS.n && y.estado === 'feita').pop();
-        if (!ant) return;
-        for (const c of ['carga_kg', 'reps', 'rpe', 'rir']) {
-          const i = ed.querySelector(`input[data-campo="${c}"]`);
-          if (i) i.value = ant[c] != null ? String(ant[c]).replace('.', ',') : '';
-        }
-        ed.querySelectorAll('.segmentado button').forEach((x) => x.classList.toggle('ativo', +x.dataset.v === ant.qualidade));
-        atualizarE1rm();
-        agendarGravacao();
-        return;
+        const id = +b.dataset.serie;
+        const e = s.exercicios.find((x) => x.series.some((y) => y.id === id));
+        const n = e.series.find((y) => y.id === id).n;
+        const ant = e.series.filter((y) => y.n < n && y.estado === 'feita').pop();
+        if (ant) rs.atualizarSerie(id, { carga_kg: ant.carga_kg, reps: ant.reps, rpe: ant.rpe, rir: ant.rir, qualidade: ant.qualidade });
+        return render();
       }
       case 'concluir': {
+        roleta?.fixar(); // se ainda estiver a rolar, vale o que está ao centro
         clearTimeout(guardarAtraso);
         const resist = !!ed.querySelector('[data-campo="duracao"]');
         const r = validarSerie(lerSerieDoEditor(ed), resist);
@@ -619,6 +733,7 @@ function ligarEventosVivo(el, s, render) {
         const e = s.exercicios.find((x) => x.series.some((y) => y.id === id));
         const serie = e.series.find((y) => y.id === id);
         rs.concluirSerie(id, r.campos);
+        if (!resist) rs.passarCargaSeguinte(id);
         const prox = seguinteDepois(s, e, id);
         // Descanso (exceto depois da última série do treino): numa supersérie, a meio da ronda usa o
         // descanso entre exercícios (por defeito nenhum) e no fim da ronda o descanso da ronda;
@@ -629,7 +744,8 @@ function ligarEventosVivo(el, s, render) {
             : serie.plan_descanso_seg || cfg.descanso_padrao_seg, id);
         }
         if (prox.ex) ui.sexAtual = prox.ex.id;
-        return render();
+        render();
+        return aoTopo();
       }
       case 'saltar-serie': {
         // Saltar também avança na supersérie (sem descanso).
@@ -639,7 +755,8 @@ function ligarEventosVivo(el, s, render) {
         rs.saltarSerie(id);
         const prox = seguinteDepois(s, e, id);
         if (prox.ex) ui.sexAtual = prox.ex.id;
-        return render();
+        render();
+        return aoTopo();
       }
       case 'ligar': {
         const e = ex(b.dataset.sex);
@@ -683,7 +800,8 @@ function ligarEventosVivo(el, s, render) {
       case 'reabrir':
         rs.reabrirSerie(+b.dataset.serie);
         ui.sexAtual = s.exercicios.find((x) => x.series.some((y) => y.id === +b.dataset.serie))?.id ?? ui.sexAtual;
-        return render();
+        render();
+        return aoTopo();
       case 'add-serie':
         rs.adicionarSerie(+b.dataset.sex);
         return render();
@@ -730,11 +848,11 @@ function ligarEventosVivo(el, s, render) {
         gravarDescanso(null);
         return tick();
     }
-  };
+  }
 }
 
 // ---------------------------------------------------------------- Terminar
-function dialogoTerminar(s, render) {
+function dialogoTerminar(s) {
   const res = rs.resumoSessao(s);
   const { pacote, todosEsgotados } = pacoteParaData(s.cliente_id, s.data, s.id);
   const reav = s.tipo === 'reavaliacao';
@@ -745,7 +863,7 @@ function dialogoTerminar(s, render) {
       ? `Pacote "${pacote.nome}": ${pacote.restantes} sessão(ões) disponíveis → ficam ${pacote.restantes - 1}.`
       : todosEsgotados ? '⚠ O pacote está esgotado — a sessão fica registada SEM descontar. Renova o pacote.' : '⚠ Sem pacote válido para hoje — a sessão fica registada SEM descontar.';
 
-  dialogo(
+  const dlg = dialogo(
     'Terminar treino',
     html`<div class="resumo-fim">
       <div class="kpis">
@@ -780,13 +898,33 @@ function dialogoTerminar(s, render) {
           stress: f.stress ? +f.stress : null,
         };
         if (!v.ok) return mostrarErros(form, v.erros), false;
-        rs.terminarSessao(s.id, dados);
         gravarDescanso(null);
-        aviso(`Treino gravado${res.prs.length ? ` · ${res.prs.length} PR` : ''}.`);
-        ir(`/sessao/${s.id}`);
+        // Sobre os dados mais recentes: se já foi terminado (à mão, noutro separador), não termina outra vez.
+        comDadosFrescos(() => rs.terminarSessao(s.id, dados)).then((ok) => {
+          aviso(ok ? `Treino gravado${res.prs.length ? ` · ${res.prs.length} PR` : ''}.` : 'Este treino já estava terminado.', ok ? 'ok' : 'info');
+          ir(`/sessao/${s.id}`);
+        }).catch((e) => aviso(e.message, 'erro'));
       },
     }
   );
+  dlg.dataset.terminar = ''; // enquanto está aberto, o fim automático espera (vence o manual)
+}
+
+// ---------------------------------------------------------------- Rever um treino terminado automaticamente
+function cartaoRever(s) {
+  if (!s.auto_rever) return '';
+  const vazia = s.auto_fim === 'vazia';
+  return html`<section class="cartao cartao-rever">
+    <h3>${vazia ? 'Treino não registado, por rever' : 'Terminado automaticamente, por rever'}</h3>
+    <p>${s.auto_motivo} ${vazia
+      ? 'Não havia séries feitas, por isso não conta como presença nem desconta do pacote.'
+      : html`A hora de fim é a da última ação registada (${s.hora_fim?.slice(11, 16)}), por isso a duração é estimada. ${s.pacote_nome ? `Descontou do pacote "${s.pacote_nome}".` : 'Não descontou de nenhum pacote.'}`}</p>
+    <p class="ajuda">${vazia ? '“Preencher” passa-o a realizado para registares as séries (o desconto fica desligado até o ligares).' : 'Corrige em baixo a hora de fim, a duração ou o desconto, se for preciso, e confirma.'}</p>
+    <div class="botoes">
+      ${vazia ? html`<button class="btn" data-acao="preencher">Preencher</button>` : html`<button class="btn" data-acao="rever-ok">Está certo</button>`}
+      <button class="btn btn-sec" data-acao="reabrir-treino">Reabrir treino</button>
+      ${vazia ? html`<button class="btn btn-perigo" data-acao="apagar">Apagar</button>` : ''}
+    </div></section>`;
 }
 
 // ====================================================================== EDIÇÃO (sessão terminada, falta ou cancelada)
@@ -799,10 +937,12 @@ function vistaEdicao(el, s) {
   el.innerHTML = html`
     ${cabecalho(`${TIPOS_SESSAO[s.tipo]} · ${data(s.data)}`, { voltar: `/cliente/${s.cliente_id}?tab=sessoes` })}
     <div class="ficha-topo"><a href="#/cliente/${s.cliente_id}">${s.cliente_nome}</a>
-      ${etiqueta(ESTADOS_SESSAO[s.estado], s.estado === 'realizada' ? 'tag-ok' : s.estado === 'faltou' ? 'tag-alerta' : '')}
+      ${etiqueta(rs.nomeEstado(s), s.estado === 'realizada' ? 'tag-ok' : s.estado === 'faltou' ? 'tag-alerta' : '')}
+      ${s.auto_fim === 'terminada' ? etiqueta('terminada automaticamente', 'tag-aviso') : ''}
       ${s.plano_sessao_nome ? html`<span>${s.plano_sessao_nome}${s.semana ? ` · S${s.semana}` : ''}</span>` : ''}</div>
-    ${res ? html`<div class="kpis">
-      <div class="kpi"><span>${s.duracao_seg ? tempo(s.duracao_seg) : '—'}</span>duração</div>
+    ${cartaoRever(s)}
+    ${res && s.estado === 'realizada' ? html`<div class="kpis">
+      <div class="kpi"><span>${s.duracao_seg ? tempo(s.duracao_seg) : '—'}</span>duração${s.duracao_estimada ? ' estimada' : ''}</div>
       <div class="kpi"><span>${res.feitas}/${res.total}</span>séries</div>
       <div class="kpi"><span>${num(res.volume, 0)}</span>volume (kg)</div>
     </div>
@@ -812,6 +952,7 @@ function vistaEdicao(el, s) {
       <div class="grelha-3">
         ${campo('data', 'Data *', { tipo: 'date', valor: s.data })}
         ${campo('hora', 'Hora de início', { tipo: 'time', valor: hora })}
+        ${campo('hora_fim', 'Hora de fim', { tipo: 'time', valor: s.hora_fim?.slice(11, 16) ?? '' })}
         ${campo('duracao_min', 'Duração (min)', { tipo: 'number', valor: s.duracao_seg ? Math.round(s.duracao_seg / 60) : '' })}
       </div>
       <div class="grelha-2">
@@ -858,6 +999,13 @@ function vistaEdicao(el, s) {
     syncFalta();
   };
   syncFalta();
+  // Mudar a hora de fim recalcula a duração (sem as pausas); a duração pode ainda ser acertada à mão.
+  form.hora_fim.onchange = () => {
+    if (!form.hora.value || !form.hora_fim.value) return;
+    const m = (t) => +t.slice(0, 2) * 60 + +t.slice(3);
+    const d = (m(form.hora_fim.value) - m(form.hora.value) + 1440) % 1440 - Math.round((s.pausa_seg || 0) / 60);
+    if (d > 0) form.duracao_min.value = d;
+  };
 
   form.onsubmit = (ev) => {
     ev.preventDefault();
@@ -869,7 +1017,10 @@ function vistaEdicao(el, s) {
     if (dataS && f.hora && rs.sessaoDuplicada(s.cliente_id, dataS, f.hora, s.id)) v.erro('hora', 'Já existe outra sessão deste cliente nesse dia a essa hora.');
     const dados = {
       data: dataS, estado: f.estado, desconta_pacote: f.desconta_pacote ? 1 : 0,
-      hora_inicio: f.hora ? `${dataS}T${f.hora}:00` : null, duracao_seg: dur != null ? Math.round(dur * 60) : null,
+      hora_inicio: f.hora ? (f.hora === hora && dataS === s.data ? s.hora_inicio : `${dataS}T${f.hora}:00`) : null,
+      // A duração só muda (e deixa de ser "estimada") se foi mexida; assim não se perdem os segundos.
+      ...(dur === (s.duracao_seg ? Math.round(s.duracao_seg / 60) : null) ? {} : { duracao_seg: dur != null ? Math.round(dur * 60) : null, duracao_estimada: 0 }),
+      hora_fim: !f.hora_fim ? null : f.hora_fim === s.hora_fim?.slice(11, 16) ? s.hora_fim : `${f.hora && f.hora_fim < f.hora ? somarDia(dataS) : dataS}T${f.hora_fim}:00`,
       motivo_falta: f.estado === 'faltou' ? f.motivo_falta?.trim() || null : null,
       rpe_sessao: v.numero('rpe_sessao', f.rpe_sessao, { min: 1, max: 10, nome: 'RPE' }),
       dor: v.numero('dor', f.dor, { min: 0, max: 10, inteiro: true, nome: 'Dor' }),
@@ -893,6 +1044,17 @@ function vistaEdicao(el, s) {
     if (!b) return;
     const ex = s.exercicios.find((e) => e.id === +b.dataset.sex);
     switch (b.dataset.acao) {
+      case 'rever-ok':
+        rs.confirmarRevisao(s.id);
+        aviso('Revisto.');
+        return recarregar();
+      case 'preencher':
+        rs.atualizarSessao(s.id, { estado: 'realizada', auto_rever: 0, hora_fim: null, duracao_seg: rs.duracaoPrevista(s) * 60, duracao_estimada: 1 });
+        aviso('Regista as séries feitas. Para descontar do pacote, liga o interruptor e guarda.', 'info', { duracao: 6000 });
+        return recarregar();
+      case 'reabrir-treino':
+        if (!(await confirmar(`Reabrir este treino? Volta a ficar em curso${s.pacote_nome ? ' e a sessão é devolvida ao pacote' : ''}.`, { textoOk: 'Reabrir', perigo: false }))) return;
+        try { await comDadosFrescos(() => rs.reabrirTreino(s.id)); return ir(`/sessao/${s.id}`); } catch (e) { return aviso(e.message, 'erro'); }
       case 'etiqueta':
         b.classList.toggle('ativo', rs.alternarEtiqueta(s.id, b.dataset.etiqueta, { sexId: b.dataset.sex ? +b.dataset.sex : null, serieId: b.dataset.serie ? +b.dataset.serie : null }));
         return;

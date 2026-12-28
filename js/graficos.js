@@ -2,8 +2,9 @@
 // um só eixo Y por gráfico, cores por série em ordem fixa (paleta validada para daltonismo),
 // linhas de 2 px, dica ao tocar/passar, tabela alternativa, e cores próprias no modo escuro.
 import { html, num, data } from './util.js';
+import { temaEscuro } from './cores.js';
 
-const escuro = () => window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+const escuro = temaEscuro; // tema em uso na app (automático ou escolhido nas Definições)
 
 // Paleta categórica validada (claro / escuro) e tinta do gráfico.
 const PALETA = {

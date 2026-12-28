@@ -12,6 +12,11 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    // Tema escolhido nas Definições, aplicado antes de desenhar (a base de dados só abre depois).
+    try { var tema = localStorage.getItem('treino:tema'); if (tema === 'claro' || tema === 'escuro') document.documentElement.dataset.tema = tema; } catch (e) { /* sem storage */ }
+  </script>
   <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
@@ -19,11 +24,11 @@
   <div id="banner-treino" class="banner-treino" role="status" hidden></div>
   <div class="rolar" id="rolar"><main id="app"><p class="centro ajuda">A carregar…</p></main></div>
   <nav class="nav" aria-label="Navegação principal">
-    <a href="#/"><span aria-hidden="true">⌂</span>Painel</a>
-    <a href="#/agenda"><span aria-hidden="true">▦</span>Agenda</a>
-    <a href="#/clientes"><span aria-hidden="true">☰</span>Clientes</a>
-    <a href="#/treino"><span aria-hidden="true">▤</span>Treino</a>
-    <a href="#/definicoes"><span aria-hidden="true">⚙</span>Definições</a>
+    <a href="#/"><svg class="icone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11.5L12 4.5l8 7M6.5 10v9h11v-9"/><path d="M10 19v-5h4v5"/></svg>Painel</a>
+    <a href="#/agenda"><svg class="icone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5.500" width="16" height="14.500" rx="2.500"/><path d="M4 10h16M8.500 3.500v4M15.500 3.500v4"/></svg>Agenda</a>
+    <a href="#/clientes"><svg class="icone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="9" r="3.200"/><path d="M3 19c.7-3.200 3-4.800 6-4.800s5.300 1.600 6 4.800"/><path d="M15.500 6.200a3 3 0 0 1 0 5.700M17.500 14.700c1.900.6 3.100 2 3.500 4.300"/></svg>Clientes</a>
+    <a href="#/treino"><svg class="icone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12h8M6.500 7v10M4 9.500v5M17.500 7v10M20 9.500v5"/></svg>Treino</a>
+    <a href="#/definicoes"><svg class="icone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Definições</a>
   </nav>
   <script src="lib/sql-wasm.js"></script>
   <script src="lib/chart.umd.js"></script>

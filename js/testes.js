@@ -6,6 +6,9 @@ import { lerTempo, tempo, lerNum } from './util.js';
 import { interpretarCheckin } from './repo-motivacao.js';
 import { gerarICS, nomeCalendario } from './ics.js';
 import { DEFINICOES_PADRAO } from './catalogos.js';
+import { limiteMs, nomeEstado } from './repo-sessoes.js';
+import { destaques, contraste } from './cores.js';
+import { grelhaValores } from './views/roleta.js';
 import { escolherEquivalente, arredondarUnidades } from './equivalentes.js';
 import { comparacaoSemanas } from './visao-cliente.js';
 import { normalizarGrupos, ligarSeguinte, desligarSeguinte, rotulosGrupos, rotulo, moverComGrupos, seguinteNoGrupo, descansoGrupo } from './superseries.js';
@@ -62,6 +65,35 @@ testar('Equivalente: arredonda a meias unidades abaixo de 3', () => igual([arred
 testar('Comparação: mais treinos e mais volume → frases positivas', () => igual(comparacaoSemanas({ sessoes: 3, volume: 1100 }, { sessoes: 2, volume: 1000 }), ['Mais 1 treino do que na semana anterior 👏', 'Mais 10% de volume do que na semana anterior 📈']));
 testar('Comparação: menos volume → linguagem neutra (sem "pior")', () => { const l = comparacaoSemanas({ sessoes: 2, volume: 800 }, { sessoes: 2, volume: 1000 }); return l.some((x) => /pior/i.test(x)) ? 'usa "pior"' : igual(l[1], 'Menos 20% de volume do que na semana anterior — recuperar também faz parte do plano.'); });
 testar('Comparação: semana sem treinos → sem comparação', () => igual(comparacaoSemanas({ sessoes: 0, volume: 0 }, { sessoes: 3, volume: 900 }), []));
+
+// ---- Fim automático
+const CF = { ativo: true, extra_min: 30, aviso_min: 5, adiar_min: 15 };
+testar('Limite: início + 60 previstos + 30 extra = 90 min', () => igual(limiteMs({ inicio_ms: 0, duracao_prevista_min: 60 }, CF) / 60000, 90));
+testar('Limite: adiar 15 min soma ao limite', () => igual(limiteMs({ inicio_ms: 0, duracao_prevista_min: 45, limite_extra_min: 15 }, CF) / 60000, 90));
+testar('Limite: as pausas não o adiam (tempo real)', () => igual(limiteMs({ inicio_ms: 0, duracao_prevista_min: 60, pausa_seg: 1800 }, CF) / 60000, 90));
+testar('Estado: treino sem séries chama-se "Treino não registado"', () => igual([nomeEstado({ estado: 'cancelada', auto_fim: 'vazia' }), nomeEstado({ estado: 'cancelada' })], ['Treino não registado', 'Cancelada']));
+
+// ---- Cores de destaque
+const MARCAS = ['#1F2933', '#000000', '#FFFFFF', '#808080', '#FFD400', '#D7263D', '#2BB673', '#0B2545', '#F5C6D6', '#6A00F4'];
+testar('Destaque: contraste AA em botões e texto, nos dois temas, para qualquer marca', () => {
+  for (const m of MARCAS) {
+    const d = destaques(m);
+    const mins = [contraste(d.texto, d.fundo), contraste(d.claro, '#FFFFFF'), contraste(d.claro, '#F2F2F7'), contraste(d.escuro, '#1C1C1E'), contraste(d.escuro, '#0A0A0C')];
+    if (Math.min(...mins) < 4.5) return `${m}: ${mins.map((x) => x.toFixed(2))}`;
+  }
+  return true;
+});
+testar('Destaque: marca quase preta dá uma cor viva', () => { const n = parseInt(destaques('#1F2933').fundo.slice(1), 16); const c = [n >> 16, (n >> 8) & 255, n & 255]; return Math.max(...c) - Math.min(...c) > 150 || c.join(); });
+
+// ---- Roleta de carga
+const G = (o) => grelhaValores({ min: 0, max: 300, passo: 2.5, ...o });
+testar('Roleta: 0–300 com passo 2,5 → 121 valores', () => igual([G({}).total, G({}).valor(16), G({}).valor(120)], [121, 40, 300]));
+testar('Roleta: passo 1,25 dá 21,25 exato', () => igual(G({ passo: 1.25 }).valor(17), 21.25));
+testar('Roleta: 47,5 com passo 5 fica entre 45 e 50', () => { const g = G({ passo: 5, extra: 47.5 }); const i = g.indice(47.5); return igual([g.valor(i - 1), g.valor(i), g.valor(i + 1), g.total], [45, 47.5, 50, 62]); });
+testar('Roleta: valor na grelha não cria item extra', () => igual(G({ passo: 0.5, extra: 47.5 }).total, 601));
+testar('Roleta: valor acima do máximo continua visível no fim', () => { const g = G({ extra: 320 }); return igual([g.valor(g.total - 1), g.indice(320)], [320, 121]); });
+testar('Roleta: máximo fora do passo não é ultrapassado', () => { const g = grelhaValores({ min: 0, max: 12, passo: 5 }); return igual([g.total, g.valor(2)], [3, 10]); });
+testar('Roleta: índice e valor são inversos em todos os passos', () => [0.5, 1, 1.25, 2.5, 5].every((passo) => { const g = G({ passo, extra: 33.3 }); return Array.from({ length: g.total }, (_, i) => i).every((i) => g.indice(g.valor(i)) === i); }) || 'falhou');
 
 // ---- FC
 testar('Tanaka 42 anos = 179 bpm', () => igual(tanaka(42), 179));

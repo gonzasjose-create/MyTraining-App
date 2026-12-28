@@ -1,5 +1,7 @@
 // Utilitários de apresentação (pt-PT), escape de HTML e validação de inputs.
 
+import { agoraMs } from './relogio.js';
+
 // ---------- HTML ----------
 export function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -27,7 +29,7 @@ export const normalizar = (s) => String(s ?? '').normalize('NFD').replace(/[̀-�
 
 // ---------- Datas e números ----------
 export const hojeISO = () => {
-  const d = new Date();
+  const d = new Date(agoraMs());
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 export function data(iso) {
@@ -37,6 +39,8 @@ export function data(iso) {
 }
 const nf = (casas) => new Intl.NumberFormat('pt-PT', { minimumFractionDigits: 0, maximumFractionDigits: casas });
 export const num = (v, casas = 1) => (v == null || v === '' || isNaN(v) ? '—' : nf(casas).format(v));
+// Cargas: até 2 casas decimais (discos de 1,25 kg → 21,25).
+export const numCarga = (v) => num(v, 2);
 export const kg = (v) => (v == null ? '—' : `${num(v, 1)} kg`);
 export const cm = (v) => (v == null ? '—' : `${num(v, 1)} cm`);
 // Segundos → "m:ss" ou "h:mm:ss".

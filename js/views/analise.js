@@ -92,7 +92,7 @@ export function seccaoAnaliseCliente(sec, c, estado = {}) {
         ${blocoGrafico('g-e1rm', `1RM estimado · ${exSel.nome}`, {
           subtitulo: 'Epley, qualidade técnica 1–2 · treino e testes em séries separadas (não são comparáveis diretamente)',
           cabecalhos: ['Data', '1RM est.', 'Série', 'Origem'],
-          linhasTabela: exSel.pontos.map((p) => [data(p.data), `${num(p.valor)} kg`, `${num(p.carga)} × ${p.reps}`, p.fonte]),
+          linhasTabela: exSel.pontos.map((p) => [data(p.data), `${num(p.valor)} kg`, `${num(p.carga, 2)} × ${p.reps}`, p.fonte]),
         })}` : html`<p class="ajuda">O 1RM estimado aparece quando houver séries ou testes de força registados.</p>`}
       ${blocoGrafico('g-volume', 'Volume semanal (kg levantados)', {
         subtitulo: 'Σ carga × reps das séries feitas · barra clara = semana atual (incompleta)',
@@ -127,7 +127,7 @@ export function seccaoAnaliseCliente(sec, c, estado = {}) {
     if (!window.Chart) { sec.insertAdjacentHTML('afterbegin', '<p class="caixa caixa-erro">Não foi possível carregar os gráficos.</p>'); return; }
     if (exSel && document.getElementById('g-e1rm')) {
       // Duas séries: treino (séries submáximas) e testes de avaliação (esforço máximo) — não se misturam.
-      const pts = (f) => exSel.pontos.filter((p) => p.fonte === f).map((p) => ({ data: p.data, valor: p.valor, extra: `${num(p.carga)} × ${p.reps}` }));
+      const pts = (f) => exSel.pontos.filter((p) => p.fonte === f).map((p) => ({ data: p.data, valor: p.valor, extra: `${num(p.carga, 2)} × ${p.reps}` }));
       const series = [{ nome: 'Séries de treino', pontos: pts('sessão') }, { nome: 'Testes de avaliação', pontos: pts('avaliação') }].filter((s) => s.pontos.length);
       linha(document.getElementById('g-e1rm'), { series, unidade: 'kg' });
     }

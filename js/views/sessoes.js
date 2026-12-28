@@ -3,7 +3,7 @@ import * as rs from '../repo-sessoes.js';
 import { listarClientes, temConsentimento } from '../repo.js';
 import { pacoteParaData } from '../repo-pacotes.js';
 import { agendadaHoje } from '../repo-agenda.js';
-import { ESTADOS_SESSAO, TIPOS_SESSAO } from '../catalogos.js';
+import { TIPOS_SESSAO } from '../catalogos.js';
 import { html, data, tempo, hojeISO, Validador, mostrarErros, lerForm, aviso } from '../util.js';
 import { etiqueta, dialogo, campo, vazio } from './ui.js';
 import { ir } from '../app.js';
@@ -22,11 +22,12 @@ export function seccaoSessoesCliente(sec, c, q = '') {
           (s) => html`<li><a class="item" href="#/sessao/${s.id}">
             <div class="item-principal">
               <strong>${data(s.data)}${s.hora_inicio ? ` · ${s.hora_inicio.slice(11, 16)}` : ''}</strong>
-              ${etiqueta(ESTADOS_SESSAO[s.estado], s.estado === 'realizada' ? 'tag-ok' : s.estado === 'faltou' ? 'tag-alerta' : s.estado === 'em_curso' ? 'tag-aviso' : '')}
+              ${etiqueta(rs.nomeEstado(s), s.estado === 'realizada' ? 'tag-ok' : s.estado === 'faltou' ? 'tag-alerta' : s.estado === 'em_curso' ? 'tag-aviso' : '')}
               <div class="ajuda">${s.plano_sessao_nome || TIPOS_SESSAO[s.tipo]}${s.semana ? ` · S${s.semana}` : ''}
                 ${s.series_total ? ` · ${s.series_feitas}/${s.series_total} séries` : ''}${s.duracao_seg ? ` · ${tempo(s.duracao_seg)}` : ''}
                 ${s.desconta_pacote && s.pacote_id ? ' · desconta' : ''}${s.motivo_falta ? ` · ${s.motivo_falta}` : ''}</div>
               <div class="item-tags">
+                ${s.auto_fim === 'terminada' ? etiqueta('terminada automaticamente', 'tag-aviso') : ''}${s.auto_rever ? etiqueta('por rever', 'tag-aviso') : ''}
                 ${s.series_dor ? etiqueta(`dor em ${s.series_dor} série(s)`, 'tag-alerta') : ''}
                 ${(s.etiquetas || '').split(',').filter(Boolean).map((t) => etiqueta(t))}
               </div>

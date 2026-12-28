@@ -163,7 +163,7 @@ function blocoTeste(t, c, reg, antReg = () => null, antData = null) {
     if (!r) return null;
     if (r.tentativas) return `${num(melhorTentativa(r.tentativas))} cm`;
     const rm = r.carga_kg ? epley(r.carga_kg, r.reps) : null;
-    return `${r.carga_kg ? `${num(r.carga_kg)} kg × ` : ''}${r.reps} reps${rm ? ` (1RM ${num(rm.valor)} kg)` : ''}${r.qualidade === 0 ? ' · Q0' : ''}`;
+    return `${r.carga_kg ? `${num(r.carga_kg, 2)} kg × ` : ''}${r.reps} reps${rm ? ` (1RM ${num(rm.valor)} kg)` : ''}${r.qualidade === 0 ? ' · Q0' : ''}`;
   };
   const refs = (t.bilateral ? [['esq', 'esq.'], ['dir', 'dir.']] : [[null, '']])
     .map(([l, rot]) => { const txt = fmtReg(antReg(t.id, l)); return txt ? `${rot ? rot + ' ' : ''}${txt}` : null; })

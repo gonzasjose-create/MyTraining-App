@@ -1,7 +1,7 @@
 // Service worker: guarda os ficheiros da app para funcionar offline.
 // Os DADOS não passam por aqui (estão no IndexedDB). Ao publicar uma nova versão, incrementa VERSAO
 // (e VERSAO_APP em js/versao.js). Lista gerada a partir da pasta js/ — inclui todos os módulos.
-const VERSAO = 'treino-v9';
+const VERSAO = 'treino-v10';
 const FICHEIROS = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'lib/sql-wasm.js', 'lib/sql-wasm.wasm', 'lib/chart.umd.js',
@@ -24,6 +24,7 @@ const FICHEIROS = [
   'js/views/planos.js',
   'js/views/relatorio.js',
   'js/views/resumos.js',
+  'js/views/roleta.js',
   'js/views/sessao.js',
   'js/views/sessoes.js',
   'js/views/treino.js',
@@ -35,11 +36,15 @@ const FICHEIROS = [
   'js/biblioteca-v2.js',
   'js/bloqueio.js',
   'js/calc.js',
+  'js/cores.js',
+  'js/icones.js',
   'js/catalogos.js',
   'js/db.js',
   'js/equivalentes.js',
   'js/estabilidade.js',
   'js/exportar-cliente.js',
+  'js/fim-automatico.js',
+  'js/relogio.js',
   'js/graficos.js',
   'js/ics.js',
   'js/imagem-resumo.js',

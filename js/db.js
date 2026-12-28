@@ -41,21 +41,37 @@ export const fotoApagar = (chave) => idbOperacao('readwrite', (s) => s.delete(ch
 export const fotoChaves = () => idbOperacao('readonly', (s) => s.getAllKeys());
 export const fotoLimparTudo = () => idbOperacao('readwrite', (s) => s.clear());
 export const versaoEsquema = () => escalar('PRAGMA user_version');
-async function idbLer(chave) {
-  const idb = await abrirIDB();
-  return new Promise((resolve, reject) => {
-    const req = idb.transaction(IDB_STORE).objectStore(IDB_STORE).get(chave);
-    req.onsuccess = () => resolve(req.result || null);
-    req.onerror = () => reject(req.error);
-  });
-}
-async function idbGravar(chave, valor) {
+
+// Cada separador tem a base em memória. O ficheiro guardado leva um número de revisão, e só se grava
+// por cima da revisão que este separador conhece (verificado na MESMA transação do IndexedDB, que é
+// exclusiva entre separadores). Assim um separador desatualizado nunca apaga o que outro gravou.
+const IDB_REVISAO = 'base.revisao';
+let revisao = 0;
+async function idbGravarBase(bytes, forcar) {
   const idb = await abrirIDB();
   return new Promise((resolve, reject) => {
     const tx = idb.transaction(IDB_STORE, 'readwrite');
-    tx.objectStore(IDB_STORE).put(valor, chave);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    const st = tx.objectStore(IDB_STORE);
+    let ok = true;
+    const req = st.get(IDB_REVISAO);
+    req.onsuccess = () => {
+      const atual = req.result || 0;
+      if (!forcar && atual !== revisao) { ok = false; return; }
+      st.put(bytes, IDB_CHAVE);
+      st.put(atual + 1, IDB_REVISAO);
+      req.nova = atual + 1;
+    };
+    tx.oncomplete = () => { if (ok) revisao = req.nova; resolve(ok); };
+    tx.onerror = tx.onabort = () => reject(tx.error);
+  });
+}
+async function idbLerBase() {
+  const idb = await abrirIDB();
+  return new Promise((resolve, reject) => {
+    const st = idb.transaction(IDB_STORE).objectStore(IDB_STORE);
+    const b = st.get(IDB_CHAVE), r = st.get(IDB_REVISAO);
+    st.transaction.oncomplete = () => resolve({ bytes: b.result || null, rev: r.result || 0 });
+    st.transaction.onerror = () => reject(st.transaction.error);
   });
 }
 
@@ -63,7 +79,8 @@ async function idbGravar(chave, valor) {
 export async function iniciarDB() {
   // eslint-disable-next-line no-undef
   SQL = await initSqlJs({ locateFile: (f) => `lib/${f}` });
-  const guardado = await idbLer(IDB_CHAVE);
+  const { bytes: guardado, rev } = await idbLerBase();
+  revisao = rev;
   db = guardado ? new SQL.Database(new Uint8Array(guardado)) : new SQL.Database();
   db.run('PRAGMA foreign_keys = ON;');
   migrar();
@@ -86,7 +103,7 @@ function migrar() {
       throw new Error(`Falha na migração ${v + 1}: ${e.message}`);
     }
   }
-  if (versao < MIGRACOES.length) agendarGravacao(0);
+  if (versao < MIGRACOES.length) { sujo = true; agendarGravacao(0); }
 }
 
 // ---------- Persistência ----------
@@ -95,11 +112,74 @@ function agendarGravacao(atraso = 300) {
   clearTimeout(gravacaoPendente);
   gravacaoPendente = setTimeout(gravarAgora, atraso);
 }
-export async function gravarAgora() {
+let sujo = false;              // há alterações por gravar
+let fila = Promise.resolve();  // uma gravação de cada vez, por ordem
+export function gravarAgora({ forcar = false } = {}) {
   clearTimeout(gravacaoPendente);
   // Nunca exportar a meio de uma transação: o export do sql.js fecha a base e desfaria a transação.
   if (nivelTransacao > 0) return agendarGravacao(0);
-  await idbGravar(IDB_CHAVE, exportarSeguro());
+  const p = fila.then(() => gravar(forcar));
+  fila = p.catch(() => {});
+  return p;
+}
+async function gravar(forcar) {
+  if (!sujo && !forcar) return true;
+  sujo = false;
+  let ok;
+  try { ok = await idbGravarBase(exportarSeguro(), forcar); } catch (e) { sujo = true; throw e; }
+  if (ok) { canal?.postMessage(revisao); return true; }
+  // Outro separador gravou entretanto: fica a versão dele (nunca se escreve por cima).
+  await recarregarBase();
+  window.dispatchEvent(new CustomEvent('treino:dados', { detail: { conflito: true } }));
+  return false;
+}
+
+// ---------- Vários separadores ----------
+async function recarregarBase() {
+  const { bytes, rev } = await idbLerBase();
+  if (!bytes) return;
+  const velha = db;
+  db = new SQL.Database(new Uint8Array(bytes));
+  velha.close();
+  revisao = rev;
+  sujo = false;
+  db.run('PRAGMA foreign_keys = ON;');
+  migrar();
+}
+
+const canal = 'BroadcastChannel' in window ? new BroadcastChannel('treino:base') : null;
+if (canal) canal.onmessage = () => { fila = fila.then(sincronizar).catch(() => {}); };
+// Traz as alterações de outro separador.
+async function sincronizar() {
+  if (!db || sujo) return; // com alterações por gravar, a gravação seguinte trata do conflito
+  const { rev } = await idbLerBase();
+  if (rev <= revisao) return;
+  await recarregarBase();
+  window.dispatchEvent(new CustomEvent('treino:dados', { detail: { conflito: false } }));
+}
+
+// Executa fn() sobre os dados mais recentes e só dá por feito se a gravação entrar sem conflito.
+// Se outro separador gravar ao mesmo tempo, recarrega e repete — por isso fn() tem de verificar o
+// estado antes de alterar (ex.: "ainda está em curso?"). Usado para terminar treinos.
+export function comDadosFrescos(fn) {
+  const p = fila.then(async () => {
+    for (let k = 0; k < 15; k++) {
+      // Depois de um conflito, espera um pouco (tempo aleatório, para os separadores não andarem a par).
+      if (k) await new Promise((r) => setTimeout(r, 5 + Math.random() * 25 * k));
+      if (sujo) await gravar(false);
+      const { rev } = await idbLerBase();
+      if (rev !== revisao) await recarregarBase();
+      const r = fn();
+      if (!sujo) return r;
+      sujo = false;
+      clearTimeout(gravacaoPendente);
+      if (await idbGravarBase(exportarSeguro(), false)) { canal?.postMessage(revisao); return r; }
+      await recarregarBase();
+    }
+    throw new Error('Não foi possível gravar: outro separador está a alterar os dados.');
+  });
+  fila = p.catch(() => {});
+  return p;
 }
 
 // db.export() fecha e reabre a base: os PRAGMA voltam ao valor por defeito.
@@ -111,7 +191,9 @@ function exportarSeguro() {
 }
 // Garante gravação se a app for fechada, bloqueada ou mudar de app logo após uma alteração.
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden' && db) gravarAgora();
+  if (!db) return;
+  if (document.visibilityState === 'hidden') gravarAgora();
+  else fila = fila.then(sincronizar).catch(() => {});
 });
 window.addEventListener('pagehide', () => { if (db) gravarAgora(); });
 
@@ -139,6 +221,7 @@ export function escalar(sql, params = []) {
 }
 export function executar(sql, params = []) {
   db.run(sql, normalizar(params));
+  sujo = true;
   agendarGravacao();
   return { id: escalar('SELECT last_insert_rowid()'), alteradas: db.getRowsModified() };
 }
@@ -207,7 +290,7 @@ export async function importarBytes(bytes) {
   db = nova;
   db.run('PRAGMA foreign_keys = ON;');
   migrar();
-  await gravarAgora();
+  await gravarAgora({ forcar: true });
 }
 export async function apagarTudo() {
   await fotoLimparTudo();
@@ -215,5 +298,5 @@ export async function apagarTudo() {
   db = new SQL.Database();
   db.run('PRAGMA foreign_keys = ON;');
   migrar();
-  await gravarAgora();
+  await gravarAgora({ forcar: true });
 }

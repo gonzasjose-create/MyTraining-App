@@ -68,7 +68,7 @@ export function ajustarComRealizado(ancora, realizado, tipoRegisto, metodo, para
   const minReps = Math.min(...series.map((x) => x.reps));
   const rpes = series.filter((x) => x.rpe != null).map((x) => x.rpe);
   const rpeMedio = rpes.length ? rpes.reduce((a, b) => a + b, 0) / rpes.length : null;
-  const resumo = `realizado: ${series.length} série(s), mín. ${minReps} reps${cargaFeita ? ` @ ${num(cargaFeita)} kg` : ''}${rpeMedio ? `, RPE médio ${num(rpeMedio)}` : ''}`;
+  const resumo = `realizado: ${series.length} série(s), mín. ${minReps} reps${cargaFeita ? ` @ ${num(cargaFeita, 2)} kg` : ''}${rpeMedio ? `, RPE médio ${num(rpeMedio)}` : ''}`;
   if (base.carga_kg != null && cargaFeita) base.carga_kg = cargaFeita;
 
   if (metodo === 'dupla') {
@@ -121,7 +121,7 @@ export function textoPrescricao(p, ex = {}, metodo = 'manual') {
   } else {
     let reps = p.reps_min == null ? '?' : p.reps_max && p.reps_max !== p.reps_min ? `${p.reps_min}–${p.reps_max}` : `${p.reps_min}`;
     if (metodo === 'dupla' && p.reps_max && p.reps_max !== p.reps_min) reps = `${p.reps_min} (gama até ${p.reps_max})`;
-    partes.push(`${p.series ?? '?'} × ${reps}${p.carga_kg != null ? ` @ ${num(p.carga_kg)} kg` : ''}`);
+    partes.push(`${p.series ?? '?'} × ${reps}${p.carga_kg != null ? ` @ ${num(p.carga_kg, 2)} kg` : ''}`);
     if (p.rpe != null) partes.push(`RPE ${num(p.rpe)}`);
     if (p.rir != null) partes.push(`RIR ${p.rir}`);
     if (p.descanso_seg) partes.push(`desc. ${tempo(p.descanso_seg)}`);

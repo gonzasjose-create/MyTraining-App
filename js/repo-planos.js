@@ -272,7 +272,7 @@ export function duplicarPlano(origemId, { cliente_id = null, nome, data_inicio =
     });
     for (const s of o.semanas) inserir('plano_semanas', { plano_id: id, semana: s.semana, deload: s.deload, foco: s.foco });
     for (const s of o.sessoes) {
-      const sid = inserir('plano_sessoes', { plano_id: id, ordem: s.ordem, nome: s.nome, dia_semana: s.dia_semana, notas: s.notas });
+      const sid = inserir('plano_sessoes', { plano_id: id, ordem: s.ordem, nome: s.nome, dia_semana: s.dia_semana, notas: s.notas, duracao_prevista_min: s.duracao_prevista_min });
       for (const e of s.exercicios) {
         const peId = inserir('plano_exercicios', {
           sessao_id: sid, exercicio_id: e.exercicio_id, ordem: e.ordem, metodo: e.metodo, params: JSON.stringify(e.params), notas: e.notas,

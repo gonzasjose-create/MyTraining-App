@@ -10,6 +10,7 @@ import { linha, limparGraficos } from '../graficos.js';
 import { linkWhatsApp } from './metas.js';
 import { html, raw, data, num, tempo, hojeISO, aviso, esc } from '../util.js';
 import { dialogo, campo } from './ui.js';
+import { icone } from '../icones.js';
 import { ir } from '../app.js';
 
 // Textos editáveis antes de gerar (por cliente, enquanto a app está aberta).
@@ -37,7 +38,7 @@ export function vistaRelatorio(el, { id, tipo = 'semana', de, ate, semana }) {
 
   el.innerHTML = html`
     <div class="barra-relatorio nao-imprimir">
-      <div class="cab"><a class="voltar" href="#${voltar}" aria-label="Voltar">‹</a><h1>${eSemana ? 'Resumo semanal' : 'Relatório'} · ${c.nome}</h1></div>
+      <div class="cab"><a class="voltar" href="#${voltar}" aria-label="Voltar">${icone('voltar')}</a><h1>${eSemana ? 'Resumo semanal' : 'Relatório'} · ${c.nome}</h1></div>
       <nav class="separadores">
         <a href="#/relatorio/${c.id}?tipo=semana" class="${eSemana ? 'ativo' : ''}">Resumo semanal</a>
         <a href="#/relatorio/${c.id}?tipo=periodo" class="${!eSemana ? 'ativo' : ''}">Relatório de período</a>
@@ -117,7 +118,7 @@ function blocoMetas(metas) {
 }
 function blocoPRs(prs, titulo = '🏆 Recordes') {
   if (!prs.length) return '';
-  return html`<section><h2>${titulo}</h2><ul class="rel-lista">${prs.slice(0, 6).map((p) => html`<li><strong>${p.nome}</strong>: ${num(p.valor)} kg <small>(1RM est. · ${num(p.carga)} × ${p.reps} · ${data(p.data).slice(0, 5)} · +${num(p.valor - p.anterior)} kg, +${num(p.ganho, 0)}%)</small></li>`)}</ul></section>`;
+  return html`<section><h2>${titulo}</h2><ul class="rel-lista">${prs.slice(0, 6).map((p) => html`<li><strong>${p.nome}</strong>: ${num(p.valor)} kg <small>(1RM est. · ${num(p.carga, 2)} × ${p.reps} · ${data(p.data).slice(0, 5)} · +${num(p.valor - p.anterior)} kg, +${num(p.ganho, 0)}%)</small></li>`)}</ul></section>`;
 }
 
 // ---------------------------------------------------------------- Resumo semanal

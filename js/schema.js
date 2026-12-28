@@ -499,4 +499,23 @@ export const MIGRACOES = [
   `
   ALTER TABLE exercicios ADD COLUMN peso_corporal_pct REAL;
   `,
+
+  // ---- v9: duração prevista e fim automático do treino ----
+  // inicio_ms: instante absoluto do início (NULL = treino começado antes desta versão → só termina com confirmação).
+  // auto_fim: 'terminada' (tinha séries) | 'vazia' (sem séries: "Treino não registado", fica 'cancelada').
+  // auto_rever: 1 até o treinador confirmar. auto_saltadas: ids das séries que a app marcou como saltadas (para reabrir).
+  `
+  ALTER TABLE plano_sessoes ADD COLUMN duracao_prevista_min INTEGER;
+  ALTER TABLE sessoes ADD COLUMN duracao_prevista_min INTEGER;
+  ALTER TABLE sessoes ADD COLUMN inicio_ms INTEGER;
+  ALTER TABLE sessoes ADD COLUMN ultima_acao TEXT;
+  ALTER TABLE sessoes ADD COLUMN limite_extra_min INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE sessoes ADD COLUMN auto_fim TEXT;
+  ALTER TABLE sessoes ADD COLUMN auto_rever INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE sessoes ADD COLUMN auto_limite TEXT;
+  ALTER TABLE sessoes ADD COLUMN auto_motivo TEXT;
+  ALTER TABLE sessoes ADD COLUMN auto_saltadas TEXT;
+  ALTER TABLE sessoes ADD COLUMN duracao_estimada INTEGER NOT NULL DEFAULT 0;
+  UPDATE sessoes SET duracao_prevista_min = duracao_seg / 60 WHERE estado = 'agendada' AND duracao_seg IS NOT NULL;
+  `,
 ];

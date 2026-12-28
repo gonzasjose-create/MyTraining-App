@@ -1,7 +1,7 @@
 // Arranque da app: base de dados, tema, router por hash (#/rota?param=valor).
 import { iniciarDB } from './db.js';
 import { def } from './repo.js';
-import { esc, tempo } from './util.js';
+import { esc, tempo, aviso } from './util.js';
 import { sessaoEmCurso, decorridoSeg } from './repo-sessoes.js';
 import { vistaSessao } from './views/sessao.js';
 import { vistaPagamentos } from './views/pacotes.js';
@@ -22,6 +22,9 @@ import { vistaAvaliacao } from './views/avaliacao.js';
 import { vistaDefinicoes } from './views/definicoes.js';
 import { vistaTreino } from './views/treino.js';
 import { vistaPlano } from './views/planos.js';
+import { destaques, definirTema, temaEscuro } from './cores.js';
+import { iniciarFimAutomatico, verificar } from './fim-automatico.js';
+import { desvioMin, reporRelogio, agoraMs } from './relogio.js';
 import { iniciarEstabilidade, aplicarEstabilidade } from './estabilidade.js';
 
 // Rotas: padrão → vista. ":x" captura um parâmetro.
@@ -56,12 +59,25 @@ export function aplicarTema() {
   const n = def('negocio');
   const raiz = document.documentElement.style;
   raiz.setProperty('--cor-principal', n.cor_principal);
-  raiz.setProperty('--cor-secundaria', n.cor_secundaria);
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', n.cor_principal);
+  // Destaque vivo e legível nos dois temas, calculado da cor principal (o CSS escolhe conforme o tema).
+  const d = destaques(n.cor_principal);
+  raiz.setProperty('--destaque-fundo', d.fundo);
+  raiz.setProperty('--destaque-texto', d.texto);
+  raiz.setProperty('--destaque-claro', d.claro);
+  raiz.setProperty('--destaque-escuro', d.escuro);
+  definirTema(def('tema'));
+  corDaBarra();
   const marca = document.getElementById('marca');
+  marca.parentElement.classList.toggle('com-logo', !!n.logo); // logótipos são pensados para a cor principal
   marca.innerHTML = n.logo ? `<img src="${esc(n.logo)}" alt="${esc(n.nome)}">` : esc(n.nome);
   document.title = n.nome;
 }
+
+// Cor da barra do browser/sistema igual ao fundo do tema em uso.
+function corDaBarra() {
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', temaEscuro() ? '#0A0A0C' : '#F2F2F7');
+}
+window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', corDaBarra);
 
 function resolver() {
   const [caminho, qs] = (location.hash.slice(1) || '/').split('?');
@@ -152,10 +168,16 @@ async function arrancar() {
     try { posicoes.set(new URL(ev.oldURL).hash || '#/', rolar().scrollTop); } catch { /* ignorar */ }
     render();
   });
-  render();
   // PIN de arranque (opcional) por cima de tudo; volta a pedir após X minutos em segundo plano.
-  if (bloqueioAtivo()) mostrarBloqueio();
+  if (bloqueioAtivo()) mostrarBloqueio(verificar);
   vigiarBloqueio();
+  // Treino esquecido: fecha-se ANTES de desenhar, para nunca oferecer "Retomar" fora do limite.
+  iniciarFimAutomatico(ir);
+  await verificar().catch((e) => console.warn('Fim automático:', e));
+  render();
+  avisoRelogio();
+  window.addEventListener('treino:terminar', (ev) => ir(`/sessao/${ev.detail}?terminar=1`));
+  window.addEventListener('treino:dados', aoMudarNoutroSeparador);
 
   // Service worker (funcionamento offline). Em localhost fica desligado para facilitar o desenvolvimento.
   if ('serviceWorker' in navigator && !['localhost', '127.0.0.1'].includes(location.hostname)) {
@@ -169,6 +191,26 @@ async function arrancar() {
       });
     }).catch((e) => console.warn('SW:', e));
   }
+}
+
+// Outro separador gravou dados: a base já foi recarregada; redesenha-se se não houver um formulário aberto.
+function aoMudarNoutroSeparador(ev) {
+  const semFormulario = !document.querySelector('dialog[open]') && (document.body.classList.contains('modo-treino') || /^#?\/?(agenda|clientes)?(\?|$)/.test(location.hash.replace('#/', '')));
+  if (semFormulario) render();
+  if (ev.detail.conflito) aviso('Os dados foram alterados noutro separador. A tua última alteração não foi gravada: confirma e repete.', 'erro', { duracao: 8000 });
+}
+
+// Hora simulada (testes): aviso sempre visível, para nunca ficar ligada por engano.
+function avisoRelogio() {
+  document.getElementById('relogio-teste')?.remove();
+  const min = desvioMin();
+  if (!min) return;
+  const b = document.createElement('div');
+  b.id = 'relogio-teste';
+  b.className = 'relogio-teste';
+  b.innerHTML = `<span>Hora de teste: ${new Date(agoraMs()).toTimeString().slice(0, 5)} (+${min} min)</span><button type="button">Repor hora</button>`;
+  b.querySelector('button').onclick = () => { reporRelogio(); location.reload(); };
+  document.body.prepend(b);
 }
 
 function avisoAtualizacao() {

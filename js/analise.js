@@ -226,7 +226,7 @@ export function highlights(c, { e1rm } = {}) {
   const v = variacoes(e1rm);
   const hl = [];
   for (const p of prsRecentes(e1rm).slice(0, 4))
-    hl.push({ tipo: 'pr', texto: `${p.nome}: ${num(p.valor)} kg (${num(p.carga)} × ${p.reps})`, detalhe: `+${num(pct(p.valor, p.anterior), 1)}% vs melhor anterior · ${p.data.split('-').reverse().join('/')}` });
+    hl.push({ tipo: 'pr', texto: `${p.nome}: ${num(p.valor)} kg (${num(p.carga, 2)} × ${p.reps})`, detalhe: `+${num(pct(p.valor, p.anterior), 1)}% vs melhor anterior · ${p.data.split('-').reverse().join('/')}` });
   v.filter((x) => x.vsBase != null && x.vsBase >= 2 && x.base.data < somarDias(hojeISO(), -14))
     .sort((a, b) => b.vsBase - a.vsBase).slice(0, 3)
     .forEach((x) => hl.push({ tipo: 'subida', texto: `${x.nome}: +${num(x.vsBase, 1)}% desde ${x.base.data.split('-').reverse().slice(0, 2).join('/')}`, detalhe: `${num(x.base.valor)} → ${num(x.melhorRec)} kg (1RM est. nas séries de treino)` }));

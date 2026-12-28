@@ -1,9 +1,9 @@
 // Agenda semanal: sessões por dia e hora, carga de trabalho por dia, marcar/remarcar/falta/cancelar,
 // reavaliações previstas, iniciar treino e exportação .ics.
 import * as ag from '../repo-agenda.js';
-import { iniciarSessaoAgendada, sessaoDuplicada, sugerirSessaoPlano } from '../repo-sessoes.js';
+import { iniciarSessaoAgendada, sessaoDuplicada, sugerirSessaoPlano, nomeEstado } from '../repo-sessoes.js';
 import { listarClientes, temConsentimento } from '../repo.js';
-import { TIPOS_SESSAO, ESTADOS_SESSAO } from '../catalogos.js';
+import { TIPOS_SESSAO } from '../catalogos.js';
 import { gerarICS, nomeCalendario } from '../ics.js';
 import { html, data, num, hojeISO, Validador, mostrarErros, lerForm, aviso, baixarFicheiro } from '../util.js';
 import { cabecalho, etiqueta, dialogo, confirmar, campo } from './ui.js';
@@ -51,7 +51,7 @@ export function vistaAgenda(el, { semana }) {
         ${lista.map((s) => html`<button class="ag-item estado-${s.estado}" data-sessao="${s.id}">
           <span class="hora">${hora(s.hora_inicio)}</span>
           <span><strong>${s.cliente_nome}</strong> · ${s.tipo === 'reavaliacao' ? 'Reavaliação' : s.plano_sessao_nome || TIPOS_SESSAO[s.tipo]}
-            ${s.estado !== 'agendada' ? html` ${etiqueta(ESTADOS_SESSAO[s.estado], s.estado === 'realizada' ? 'tag-ok' : s.estado === 'faltou' ? 'tag-alerta' : s.estado === 'em_curso' ? 'tag-aviso' : '')}` : ''}
+            ${s.estado !== 'agendada' ? html` ${etiqueta(nomeEstado(s), s.estado === 'realizada' ? 'tag-ok' : s.estado === 'faltou' ? 'tag-alerta' : s.estado === 'em_curso' ? 'tag-aviso' : '')}` : ''}
             ${s.remarcada_de ? html` <small title="Remarcada">↻ de ${data(s.remarcada_de.slice(0, 10)).slice(0, 5)} ${hora(s.remarcada_de)}</small>` : ''}</span>
         </button>`)}
         <button class="ag-mais" data-novo="${d}" aria-label="Marcar a ${DIAS[i]}">+</button>

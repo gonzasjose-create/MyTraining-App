@@ -1,6 +1,7 @@
 // Planos por blocos: lista no cliente, criação/duplicação, editor semanal com progressão e avisos.
 import * as rp from '../repo-planos.js';
 import * as repo from '../repo.js';
+import { duracaoPrevista } from '../repo-sessoes.js';
 import { zonasFC } from '../calc.js';
 import { textoPrescricao } from '../progressao.js';
 import { DIAS_SEMANA, ESTADOS_PLANO, TIPOS_SESSAO_RESIST, METODOS } from '../catalogos.js';
@@ -275,13 +276,15 @@ function dialogoSessao(plano, s, recarregar) {
     s ? 'Editar sessão' : 'Nova sessão',
     html`${campo('nome', 'Nome *', { valor: s?.nome ?? sugestao, attrs: 'placeholder="Ex.: A — Inferiores"' })}
       ${campo('dia_semana', 'Dia habitual', { tipo: 'select', valor: s?.dia_semana ?? '', opcoes: [['', '— flexível —'], ...Object.entries(DIAS_SEMANA)] })}
+      ${campo('duracao', 'Duração prevista (min)', { tipo: 'number', valor: s?.duracao_prevista_min ?? '', ajuda: `Vazio = valor por defeito (${duracaoPrevista({})} min). Usada para terminar sozinho um treino esquecido.` })}
       ${campo('notas', 'Notas', { tipo: 'textarea', valor: s?.notas })}
       ${s ? html`<button type="button" class="btn btn-perigo btn-peq" id="apagar">Apagar sessão</button>` : ''}`,
     {
       onSubmit(form) {
         const f = lerForm(form);
         const v = new Validador();
-        const dados = { nome: v.texto('nome', f.nome, { obrigatorio: true, max: 60, nome: 'Nome' }), dia_semana: f.dia_semana ? +f.dia_semana : null, notas: v.texto('notas', f.notas, { max: 500 }) };
+        const dados = { nome: v.texto('nome', f.nome, { obrigatorio: true, max: 60, nome: 'Nome' }), dia_semana: f.dia_semana ? +f.dia_semana : null,
+          duracao_prevista_min: v.numero('duracao', f.duracao, { min: 5, max: 360, inteiro: true, nome: 'Duração prevista', unidade: 'min' }), notas: v.texto('notas', f.notas, { max: 500 }) };
         if (!v.ok) return mostrarErros(form, v.erros), false;
         s ? rp.atualizarSessao(s.id, dados) : rp.adicionarSessao(plano.id, dados);
         recarregar();

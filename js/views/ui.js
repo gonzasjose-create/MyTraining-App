@@ -1,9 +1,10 @@
 // Componentes de interface partilhados.
 import { html, raw, esc } from '../util.js';
+import { icone } from '../icones.js';
 
 export function cabecalho(titulo, { voltar = null, acoes = '' } = {}) {
   return html`<header class="cab">
-    ${voltar ? raw(`<a class="voltar" href="#${esc(voltar)}" aria-label="Voltar">‹</a>`) : ''}
+    ${voltar ? raw(`<a class="voltar" href="#${esc(voltar)}" aria-label="Voltar">${icone('voltar')}</a>`) : ''}
     <h1>${titulo}</h1>
     <div class="cab-acoes">${raw(acoes)}</div>
   </header>`;
@@ -20,7 +21,7 @@ export function dialogo(titulo, corpo, { onSubmit, onFechar, textoOk = 'Guardar'
   d.className = 'dialogo';
   d.innerHTML = html`<form method="dialog" novalidate>
     <div class="dialogo-cab"><h2>${titulo}</h2>
-      <button type="button" class="dialogo-fechar" data-cancelar aria-label="Fechar">✕</button></div>
+      <button type="button" class="dialogo-fechar" data-cancelar aria-label="Fechar">${icone('fechar')}</button></div>
     <div class="dialogo-corpo">${raw(corpo)}</div>
     ${semAcoes ? '' : html`<div class="dialogo-acoes">
       <button type="button" class="btn btn-sec" data-cancelar>Cancelar</button>
@@ -47,6 +48,22 @@ export function dialogo(titulo, corpo, { onSubmit, onFechar, textoOk = 'Guardar'
     if (!onSubmit || onSubmit(form) !== false) d.fechar();
   };
   d.showModal();
+  return d;
+}
+
+// Folha de ações (estilo iOS): grupos de linhas; tocar numa fecha a folha e executa-a.
+// item: { texto, detalhe, icone, perigo, ligado (true/false → interruptor), fn }
+export function folhaAcoes(titulo, grupos) {
+  const itens = [];
+  const linhaItem = (it) => {
+    itens.push(it);
+    return html`<button type="button" class="folha-item ${it.perigo ? 'perigo' : ''}" data-i="${itens.length - 1}" ${it.ligado != null ? raw(`role="switch" aria-checked="${it.ligado}"`) : ''}>
+      ${it.icone ? icone(it.icone) : ''}<span>${it.texto}${it.detalhe ? html`<small>${it.detalhe}</small>` : ''}</span>${it.ligado != null ? raw('<i class="interruptor"></i>') : ''}</button>`;
+  };
+  const d = dialogo(titulo, html`${grupos.filter((g) => g.itens.some(Boolean)).map((g) => html`
+    ${g.titulo ? html`<h3 class="folha-titulo">${g.titulo}</h3>` : ''}<div class="folha-grupo">${g.itens.filter(Boolean).map(linhaItem)}</div>`)}`, { semAcoes: true });
+  d.classList.add('folha-acoes');
+  d.querySelectorAll('.folha-item').forEach((b) => (b.onclick = () => { d.fechar(); itens[+b.dataset.i].fn(); }));
   return d;
 }
 
