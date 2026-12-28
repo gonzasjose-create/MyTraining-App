@@ -3,7 +3,8 @@ import * as repo from '../repo.js';
 import { executar, inserir, atualizar } from '../db.js';
 import { ESTADOS_LESAO, LADOS, TIPOS_CONSENTIMENTO, TESTES_AEROBIOS } from '../catalogos.js';
 import { zonasFC } from '../calc.js';
-import { html, raw, data, hojeISO, Validador, mostrarErros, lerForm, aviso } from '../util.js';
+import { dialogoPeso } from './peso.js';
+import { html, raw, data, hojeISO, numCarga, Validador, mostrarErros, lerForm, aviso } from '../util.js';
 import { cabecalho, etiqueta, dialogo, confirmar, campo, vazio } from './ui.js';
 import { icone } from '../icones.js';
 import { avisosPorRever } from './painel.js';
@@ -96,6 +97,7 @@ function resumo(sec, c, recarregar) {
   const ultima = avs.length ? repo.obterAvaliacao(avs[avs.length - 1].id) : null;
   const proxima = ultima ? somarSemanas(ultima.data, c.intervalo_reavaliacao_semanas) : null;
   const atrasada = proxima && proxima < hojeISO();
+  const peso = repo.pesoEm(c.id);
 
   let fcHtml = '';
   if (c.perfil_resistencia) {
@@ -134,6 +136,8 @@ function resumo(sec, c, recarregar) {
       <h3>Dados</h3>
       <dl class="dados">
         <dt>Nascimento</dt><dd>${data(c.data_nascimento)}</dd>
+        <dt>Peso</dt><dd>${peso ? `${numCarga(peso.peso_kg)} kg (${data(peso.data)})` : 'sem registo'}
+          <button type="button" class="btn btn-sec btn-peq" id="peso">${peso ? 'Atualizar peso' : 'Registar peso'}</button></dd>
         <dt>Telemóvel</dt><dd>${c.telemovel || '—'}</dd>
         <dt>Email</dt><dd>${c.email || '—'}</dd>
         <dt>Disponibilidade</dt><dd>${c.disponibilidade || '—'}</dd>
@@ -153,6 +157,7 @@ function resumo(sec, c, recarregar) {
       </div>
     </div>`;
 
+  sec.querySelector('#peso').onclick = () => dialogoPeso(c.id, { onGuardado: recarregar });
   sec.querySelector('#usar-pico')?.addEventListener('click', () => {
     atualizar('clientes', c.id, { fc_max_definida: repo.fcMaxCliente(c).picoObservado });
     aviso('FC máx. atualizada.');

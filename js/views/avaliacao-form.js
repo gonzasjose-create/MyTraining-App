@@ -3,7 +3,9 @@ import * as repo from '../repo.js';
 import { TESTES_FORCA, TESTES_AEROBIOS, QUALIDADE, infoVariante } from '../catalogos.js';
 import { epley, assimetria, melhorTentativa } from '../calc.js';
 import { html, num, tempo, data, lerTempo, lerNum, hojeISO, Validador, mostrarErros, lerForm, aviso } from '../util.js';
-import { ligarAvaliacao } from '../repo-sessoes.js';
+import { ligarAvaliacao, aplicarPesoNovo } from '../repo-sessoes.js';
+import { ehPC, instantaneo, cargaTotal, baseCorporal, comSinal, textoTotal } from '../peso-corporal.js';
+import { camposCargaExtra, ligarCargaExtra, lerCargaExtra } from './peso.js';
 import { cabecalho, campo } from './ui.js';
 import { ir } from '../app.js';
 
@@ -122,6 +124,7 @@ export function vistaAvaliacaoForm(el, { id, avId, tipo, sessao }) {
     </form>`;
 
   const form = el.querySelector('#form');
+  ligarCargaExtra(form);
 
   // Mostra tempo ou distância conforme o teste aeróbio.
   const selAer = form.querySelector('[name="teste_aerobio"]');
@@ -138,9 +141,10 @@ export function vistaAvaliacaoForm(el, { id, avId, tipo, sessao }) {
 
   form.onsubmit = (ev) => {
     ev.preventDefault();
-    const r = validar(lerForm(form), c, tipo, testesAtivos, perimetros);
+    const r = validar(lerForm(form), c, tipo, testesAtivos, perimetros, reg);
     if (!r.ok) return mostrarErros(form, r.erros);
     const novoId = repo.guardarAvaliacao(c.id, r.dados, av?.id);
+    aplicarPesoNovo(c.id, r.dados.data); // o peso desta avaliação passa a valer para as séries seguintes
     aviso('Avaliação guardada.');
     // Liga a avaliação à sessão de reavaliação (que não desconta do pacote) e volta ao treino.
     if (sessao) {
@@ -163,6 +167,7 @@ function blocoTeste(t, c, reg, antReg = () => null, antData = null) {
     if (!r) return null;
     if (r.tentativas) return `${num(melhorTentativa(r.tentativas))} cm`;
     const rm = r.carga_kg ? epley(r.carga_kg, r.reps) : null;
+    if (info.pesoCorporal) return `${r.reps} reps${r.carga_extra_kg ? ` com ${comSinal(r.carga_extra_kg)} kg` : ''}${rm ? ` (1RM ${num(rm.valor)} kg)` : ''}${r.qualidade === 0 ? ' · Q0' : ''}`;
     return `${r.carga_kg ? `${num(r.carga_kg, 2)} kg × ` : ''}${r.reps} reps${rm ? ` (1RM ${num(rm.valor)} kg)` : ''}${r.qualidade === 0 ? ' · Q0' : ''}`;
   };
   const refs = (t.bilateral ? [['esq', 'esq.'], ['dir', 'dir.']] : [[null, '']])
@@ -202,14 +207,18 @@ function blocoTeste(t, c, reg, antReg = () => null, antData = null) {
 
   const r = reg(t.id);
   return html`<div class="bloco-teste">${cabec}${refHtml}
+    ${info.pesoCorporal ? camposCargaExtra(r?.carga_extra_kg, `${t.id}_`) : ''}
     <div class="grelha-3">
-      ${info.pesoCorporal ? html`<p class="ajuda">Peso corporal — regista só as repetições.</p>` : campo(`${t.id}_carga`, 'Carga (kg)', { tipo: 'number', valor: r?.carga_kg })}
+      ${info.pesoCorporal ? '' : campo(`${t.id}_carga`, 'Carga (kg)', { tipo: 'number', valor: r?.carga_kg })}
       ${campo(`${t.id}_reps`, 'Reps', { tipo: 'number', valor: r?.reps, attrs: 'inputmode="numeric"' })}
       ${q(`${t.id}_q`, r?.qualidade)}
     </div>
     <p class="calc" data-calc="${t.id}"></p>
   </div>`;
 }
+
+// % do peso que a variante desloca (a do exercício com o mesmo nome na biblioteca).
+const pctVariante = (nome) => repo.listarExercicios().find((e) => e.nome === nome)?.peso_corporal_pct ?? 100;
 
 function atualizarCalculos(form, testes) {
   const f = lerForm(form);
@@ -236,12 +245,16 @@ function atualizarCalculos(form, testes) {
       ].filter(Boolean).join(' · ');
     } else if (!infoVariante(t.id, f[`${t.id}_variante`]).pesoCorporal) {
       alvo.innerHTML = rmTxt(f[`${t.id}_carga`], f[`${t.id}_reps`], f[`${t.id}_q`]);
+    } else {
+      const peso = lerNum(f.peso_kg), pct = pctVariante(f[`${t.id}_variante`]), extra = lerCargaExtra(f, `${t.id}_`);
+      const total = peso > 0 && !Number.isNaN(extra) ? cargaTotal(peso, pct, extra) : null;
+      alvo.innerHTML = total == null ? 'Indica o peso (em Composição corporal) para calcular a carga total.' : `Carga: ${textoTotal(peso, pct, extra)}. ${rmTxt(total, f[`${t.id}_reps`], f[`${t.id}_q`])}`;
     }
   }
 }
 
 // ---------- Validação e conversão para o formato da base de dados ----------
-function validar(f, c, tipo, testes, perimetros) {
+function validar(f, c, tipo, testes, perimetros, reg) {
   const v = new Validador();
   const dados = { tipo, data: v.data('data', f.data, { obrigatorio: true }), notas: v.texto('notas', f.notas), testes: [], perimetros: [] };
   if (dados.data && dados.data < c.data_nascimento) v.erro('data', 'A data é anterior ao nascimento do cliente.');
@@ -297,7 +310,17 @@ function validar(f, c, tipo, testes, perimetros) {
         const reps = v.numero(`${p}_reps`, f[`${p}_reps`], { min: LIM.reps[0], max: pc ? 100 : LIM.reps[1], inteiro: true, obrigatorio: true, nome: `${rotulo}: reps` });
         // Carga relativa absurda face ao peso corporal (ex.: 5× o peso) → provável erro de digitação.
         if (carga && comp.peso_kg && carga > comp.peso_kg * 4) v.erro(`${p}_carga`, `${rotulo}: carga superior a 4× o peso corporal — confirma o valor.`);
-        dados.testes.push({ teste: t.id, variante, lado, carga_kg: carga, reps, qualidade: +f[`${p}_q`] });
+        let campos = { carga_kg: carga };
+        if (pc) {
+          const extra = lerCargaExtra(f, `${p}_`);
+          const pct = pctVariante(variante);
+          if (Number.isNaN(extra) || Math.abs(extra ?? 0) > 200) v.erro(`${p}_extra_kg`, `${rotulo}: indica os kg (até 200).`);
+          else if (comp.peso_kg && baseCorporal(comp.peso_kg, pct) + (extra || 0) <= 0) v.erro(`${p}_extra_kg`, `${rotulo}: a assistência não pode ser igual ou superior ao peso.`);
+          // Um teste antigo (sem peso guardado) que não foi mexido fica como estava.
+          const antigo = reg(t.id);
+          campos = antigo && !ehPC(antigo) && antigo.variante === variante && antigo.reps === reps && !extra ? { carga_kg: antigo.carga_kg } : instantaneo(comp.peso_kg, pct, extra);
+        }
+        dados.testes.push({ teste: t.id, variante, lado, ...campos, reps, qualidade: +f[`${p}_q`] });
       }
     }
   }

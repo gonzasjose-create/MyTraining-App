@@ -19,6 +19,7 @@ export const TESTES_FORCA = [
     variantes: [
       { nome: 'Supino com barra', relativa: true },
       { nome: 'Supino com halteres', relativa: true, nota: 'carga total (soma dos 2 halteres)' },
+      { nome: 'Flexões', pesoCorporal: true },
     ],
   },
   {
@@ -68,7 +69,7 @@ export const TIPOS_CONSENTIMENTO = {
 };
 
 // Valores por defeito das definições editáveis.
-// Passos da roleta de carga (kg).
+// Passos possíveis da roleta de carga (kg), escolhidos nas Definições.
 export const PASSOS_CARGA = [0.5, 1, 1.25, 2.5, 5];
 
 export const DEFINICOES_PADRAO = {
@@ -107,7 +108,8 @@ export const DEFINICOES_PADRAO = {
   },
   // Modo Treino (registo em tempo real).
   // roleta_min/max: intervalo da roleta de carga (kg); vibrar_roleta: toque curto a cada valor (Android).
-  modo_treino: { passo_kg: 2.5, descanso_padrao_seg: 90, vibrar: true, som: true, roleta_min: 0, roleta_max: 300, vibrar_roleta: true },
+  // passo_roleta_kg é uma chave nova de propósito: o 2,5 guardado por versões anteriores (passo_kg) deixa de contar.
+  modo_treino: { passo_roleta_kg: 0.5, descanso_padrao_seg: 90, vibrar: true, som: true, roleta_min: 0, roleta_max: 300, vibrar_roleta: true },
   // Alertas de renovação de pacotes (só para o treinador).
   alertas_pacote: { sessoes_restantes: 2, dias_validade: 14 },
   etiquetas: ['boa técnica', 'dor', 'cansaço', 'subir carga na próxima', 'descer carga', 'técnica a corrigir'],
@@ -143,9 +145,9 @@ export const DEFINICOES_PADRAO = {
   // Limiares dos alertas de análise.
   alertas_analise: { acwr_max: 1.5, rpe_alto: 9, dias_sem_treinar: 10, assiduidade_min_pct: 50, queda_pct: 5, semanas_estagnacao: 4 },
   // ---- Relatório semanal ----
-  // volume_peso_corporal: incluir exercícios de peso corporal no volume em kg (último peso × % do exercício).
+
   // equiv_min/max: nº de unidades aceite nos equivalentes ("cerca de 3 elefantes").
-  relatorio_semanal: { volume_peso_corporal: false, equiv_min: 1, equiv_max: 20 },
+  relatorio_semanal: { equiv_min: 1, equiv_max: 20 },
   // Equivalentes (editáveis). tipo: peso (kg) | reps (repetições) | distancia (m) | tempo (min).
   equivalentes: [
     { nome: 'Melancia', tipo: 'peso', valor: 8, singular: 'melancia', plural: 'melancias', icone: '🍉', ativo: true },

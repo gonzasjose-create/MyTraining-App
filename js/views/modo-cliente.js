@@ -9,6 +9,7 @@ import { linhaTemporalFotos, libertarUrls } from '../repo-fotos.js';
 import { linha, limparGraficos } from '../graficos.js';
 import { blocoComparacao } from './fotos.js';
 import { html, raw, data, num, aviso } from '../util.js';
+import { prValor, prNota } from '../peso-corporal.js';
 import { dialogo, campo } from './ui.js';
 
 // ---------------------------------------------------------------- Estado (sobrevive a recarregar)
@@ -116,7 +117,7 @@ function forca(sec, c, comp, { ex }) {
   const itens = (comp?.itens || []).filter((i) => ['Força', 'Potência'].includes(i.grupo));
   sec.innerHTML = html`
     ${melh.length ? html`<div class="mc-destaques">${melh.map((m) => html`<div class="mc-destaque"><span>📈</span><div><strong>${m.texto}</strong><small>${m.extra}</small></div></div>`)}</div>` : ''}
-    ${prs.length ? html`<h2>🏆 Recordes (últimos 30 dias)</h2><div class="mc-destaques">${prs.slice(0, 4).map((p) => html`<div class="mc-destaque"><span>🏆</span><div><strong>${p.nome}: ${num(p.valor)} kg</strong><small>1RM estimado · +${num(p.ganho, 0)}%</small></div></div>`)}</div>` : ''}
+    ${prs.length ? html`<h2>🏆 Recordes (últimos 30 dias)</h2><div class="mc-destaques">${prs.slice(0, 4).map((p) => html`<div class="mc-destaque"><span>🏆</span><div><strong>${p.nome}: ${prValor(p)}</strong><small>${prNota(p)} · +${num(p.ganho, 0)}%</small></div></div>`)}</div>` : ''}
     ${sel ? html`<h2>Evolução</h2>
       <select id="mc-ex" class="mc-select" aria-label="Exercício">${e1rm.map((x) => html`<option value="${x.exercicio_id}" ${x === sel ? raw('selected') : ''}>${x.nome}</option>`)}</select>
       <div class="mc-grafico"><canvas id="mc-g"></canvas></div>

@@ -2,6 +2,7 @@
 // Sem dados de sessões realizadas (Fase 3), a progressão é planeada a partir da semana-âncora.
 import { num, tempo } from './util.js';
 import { TIPOS_SESSAO_RESIST } from './catalogos.js';
+import { comSinal } from './peso-corporal.js';
 
 export const CAMPOS_PRESCRICAO = [
   'series', 'reps_min', 'reps_max', 'carga_kg', 'rpe', 'rir', 'descanso_seg',
@@ -22,7 +23,9 @@ export function progredir(base, tipoRegisto, metodo, params, cfg) {
     else if (p.duracao_min) p.duracao_min = Math.round(p.duracao_min * (1 + pct));
     return p;
   }
-  if (metodo === 'percentagem' && p.carga_kg) {
+  // Carga negativa = assistência (peso corporal com banda ou máquina): progredir é tirar um passo de ajuda.
+  if (metodo === 'percentagem' && p.carga_kg < 0) p.carga_kg += params.passo ?? cfg.passo_kg;
+  else if (metodo === 'percentagem' && p.carga_kg) {
     const pct = (params.pct ?? cfg.pct_carga) / 100;
     const nova = arred(p.carga_kg * (1 + pct), params.passo ?? cfg.passo_kg);
     // Garante subida mínima de um passo (com cargas baixas o arredondamento pode anular a subida).
@@ -52,7 +55,8 @@ export function deload(base, tipoRegisto, cfg) {
     return p;
   }
   if (p.series) p.series = Math.max(1, Math.round(p.series * vol));
-  if (p.carga_kg) p.carga_kg = arred(p.carga_kg * (cfg.deload_carga_pct / 100), cfg.passo_kg);
+  if (p.carga_kg > 0) p.carga_kg = arred(p.carga_kg * (cfg.deload_carga_pct / 100), cfg.passo_kg);
+  else if (p.carga_kg < 0) p.carga_kg -= cfg.passo_kg; // assistência: mais ajuda
   if (p.rpe) p.rpe = Math.max(5, Math.round((p.rpe - 1.5) * 2) / 2);
   if (p.rir != null) p.rir = Math.min(10, p.rir + 2);
   return p;
@@ -64,7 +68,8 @@ export function ajustarComRealizado(ancora, realizado, tipoRegisto, metodo, para
   const series = (realizado || []).filter((x) => x.qualidade >= 1 && x.reps != null);
   if (tipoRegisto === 'resistencia' || !series.length) return { base: copia(ancora), motivo: null, travar: false };
   const base = copia(ancora);
-  const cargaFeita = Math.max(...series.map((x) => x.carga_kg || 0));
+  const cargas = series.map((x) => x.carga_kg).filter((v) => v != null);
+  const cargaFeita = cargas.length ? Math.max(...cargas) : null;
   const minReps = Math.min(...series.map((x) => x.reps));
   const rpes = series.filter((x) => x.rpe != null).map((x) => x.rpe);
   const rpeMedio = rpes.length ? rpes.reduce((a, b) => a + b, 0) / rpes.length : null;
@@ -121,7 +126,8 @@ export function textoPrescricao(p, ex = {}, metodo = 'manual') {
   } else {
     let reps = p.reps_min == null ? '?' : p.reps_max && p.reps_max !== p.reps_min ? `${p.reps_min}–${p.reps_max}` : `${p.reps_min}`;
     if (metodo === 'dupla' && p.reps_max && p.reps_max !== p.reps_min) reps = `${p.reps_min} (gama até ${p.reps_max})`;
-    partes.push(`${p.series ?? '?'} × ${reps}${p.carga_kg != null ? ` @ ${num(p.carga_kg, 2)} kg` : ''}`);
+    const carga = ex.tipo_carga === 'peso_corporal' ? (p.carga_kg ? ` · ${comSinal(p.carga_kg)} kg` : '') : p.carga_kg != null ? ` @ ${num(p.carga_kg, 2)} kg` : '';
+    partes.push(`${p.series ?? '?'} × ${reps}${carga}`);
     if (p.rpe != null) partes.push(`RPE ${num(p.rpe)}`);
     if (p.rir != null) partes.push(`RIR ${p.rir}`);
     if (p.descanso_seg) partes.push(`desc. ${tempo(p.descanso_seg)}`);

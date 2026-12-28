@@ -1,6 +1,7 @@
 // Ver uma avaliação: resultados calculados e comparação com a baseline e com a avaliação anterior.
 import * as repo from '../repo.js';
 import { html, data, num, tempo, aviso } from '../util.js';
+import { comSinal, textoTotal } from '../peso-corporal.js';
 import { cabecalho, etiqueta, confirmar } from './ui.js';
 import { ir } from '../app.js';
 
@@ -24,7 +25,11 @@ function linhas(av, c) {
           extra: r.assimetria.ladoFraco ? `mais fraco: ${r.assimetria.ladoFraco === 'esq' ? 'esq.' : 'dir.'}` : '',
         });
     } else if (r.pesoCorporal) {
-      add('Força', `reps:${t.id}`, `${r.variante} (reps)`, r.valido ? r.reps : null, 'reps', { melhor: 'mais', variante: r.variante, casas: 0 });
+      // Só se comparam repetições feitas com a mesma carga extra (a "variante" inclui a carga).
+      add('Força', `reps:${t.id}`, `${r.variante} (reps${r.extra ? ` com ${comSinal(r.extra)} kg` : ''})`, r.valido ? r.reps : null, 'reps', { melhor: 'mais', variante: `${r.variante}|${r.extra}`, casas: 0 });
+      add('Força', `rmpc:${t.id}`, `${r.variante} (1RM est., com o peso corporal)`, r.rm?.valor, 'kg', {
+        variante: r.variante, baixa: r.rm?.baixaFiabilidade, extra: `carga total: ${textoTotal(r.registos[0].peso_corporal_kg, r.registos[0].peso_corporal_pct, r.extra)}`,
+      });
     } else {
       add('Força', `rm:${t.id}`, `${r.variante} (1RM est.)`, r.rm?.valor, 'kg', { melhor: 'mais', variante: r.variante, baixa: r.rm?.baixaFiabilidade });
       add('Força', `rel:${t.id}`, `${r.variante} · força relativa`, r.relativa, '× PC', { melhor: 'mais', variante: r.variante, casas: 2 });
@@ -109,6 +114,20 @@ export function blocoResultados(av, c, { compacto = false, comparar = null, rotu
   })}`;
 }
 
+// Testes de peso corporal com cargas diferentes, ou em que só um guardou o peso: avisa em vez de comparar.
+function avisosPesoCorporal(av, ref, c) {
+  const de = (a) => repo.resultadosAvaliacao(a, c).forca.filter((r) => r.pesoCorporal);
+  const txt = (r) => (r.extra ? `${comSinal(r.extra)} kg` : 'só peso corporal');
+  return de(av).map((r) => {
+    const o = de(ref).find((x) => x.teste.id === r.teste.id && x.variante === r.variante);
+    if (!o) return null;
+    if (o.extra !== r.extra)
+      return `${r.variante}: cargas diferentes (${txt(o)} → ${txt(r)}). As repetições não se comparam${o.comPeso && r.comPeso ? '; usa o 1RM estimado, que inclui o peso corporal.' : ' e o outro registo não tem o peso guardado, por isso também não há 1RM para comparar.'}`;
+    if (o.comPeso !== r.comPeso) return `${r.variante}: um dos registos não tem o peso corporal guardado. Comparam-se só as repetições, nunca os kg.`;
+    return null;
+  }).filter(Boolean);
+}
+
 export function vistaAvaliacao(el, { avId, comp = 'baseline' }) {
   const av = repo.obterAvaliacao(+avId);
   if (!av) return ir('/clientes');
@@ -121,6 +140,7 @@ export function vistaAvaliacao(el, { avId, comp = 'baseline' }) {
   const alvo = comp === 'anterior' ? anterior : baseline;
   const avComp = alvo ? repo.obterAvaliacao(alvo.id) : null;
   const difs = avComp ? repo.variantesDiferentes(av, avComp) : [];
+  const avisosPC = avComp ? avisosPesoCorporal(av, avComp, c) : [];
 
   el.innerHTML = html`
     ${cabecalho(`${av.tipo === 'baseline' ? 'Baseline' : 'Reavaliação'} · ${data(av.data)}`, {
@@ -139,6 +159,7 @@ export function vistaAvaliacao(el, { avId, comp = 'baseline' }) {
       ? html`<div class="caixa caixa-aviso"><strong>Variantes diferentes — comparação direta bloqueada:</strong>
           <ul>${difs.map((d) => html`<li>${d.teste}: ${d.de} → ${d.para}</li>`)}</ul></div>`
       : ''}
+    ${avisosPC.length ? html`<div class="caixa caixa-aviso"><strong>Peso corporal:</strong><ul>${avisosPC.map((t) => html`<li>${t}</li>`)}</ul></div>` : ''}
     <div class="cartao">${blocoResultados(av, c, { comparar: avComp, rotuloComparar: comp === 'anterior' ? 'Anterior' : 'Baseline' })}</div>
     ${av.notas ? html`<div class="cartao"><h4>Notas</h4><p class="pre">${av.notas}</p></div>` : ''}
     <p class="ajuda">1RM estimado pela fórmula de Epley · força relativa = 1RM ÷ peso corporal · valores de resistência e FC são estimativas.</p>

@@ -518,4 +518,29 @@ export const MIGRACOES = [
   ALTER TABLE sessoes ADD COLUMN duracao_estimada INTEGER NOT NULL DEFAULT 0;
   UPDATE sessoes SET duracao_prevista_min = duracao_seg / 60 WHERE estado = 'agendada' AND duracao_seg IS NOT NULL;
   `,
+
+  // ---- v10: exercícios de peso corporal com o peso do cliente ----
+  // tipo_carga: 'externa' | 'peso_corporal'. A lista só é aplicada depois de o treinador a rever.
+  // Séries e testes guardam o peso DAQUELE momento (ver js/peso-corporal.js); carga_kg passa a ser a carga
+  // total. Os registos anteriores ficam com estas colunas a NULL e não são alterados.
+  // peso_fixo: 1 depois de a série ser concluída (uma atualização do peso já não a altera).
+  // pesos: pesagens fora das avaliações (na ficha ou no Modo Treino), uma por dia.
+  `
+  ALTER TABLE exercicios ADD COLUMN tipo_carga TEXT NOT NULL DEFAULT 'externa';
+  ALTER TABLE sessao_series ADD COLUMN peso_corporal_kg REAL;
+  ALTER TABLE sessao_series ADD COLUMN peso_corporal_pct REAL;
+  ALTER TABLE sessao_series ADD COLUMN carga_extra_kg REAL;
+  ALTER TABLE sessao_series ADD COLUMN peso_fixo INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE avaliacao_testes ADD COLUMN peso_corporal_kg REAL;
+  ALTER TABLE avaliacao_testes ADD COLUMN peso_corporal_pct REAL;
+  ALTER TABLE avaliacao_testes ADD COLUMN carga_extra_kg REAL;
+  CREATE TABLE pesos (
+    id INTEGER PRIMARY KEY,
+    cliente_id INTEGER NOT NULL REFERENCES clientes(id) ON DELETE CASCADE,
+    data TEXT NOT NULL,
+    peso_kg REAL NOT NULL,
+    criado_em TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (cliente_id, data)
+  );
+  `,
 ];

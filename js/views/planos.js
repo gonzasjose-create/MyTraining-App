@@ -4,6 +4,7 @@ import * as repo from '../repo.js';
 import { duracaoPrevista } from '../repo-sessoes.js';
 import { zonasFC } from '../calc.js';
 import { textoPrescricao } from '../progressao.js';
+import { camposCargaExtra, ligarCargaExtra, lerCargaExtra } from './peso.js';
 import { DIAS_SEMANA, ESTADOS_PLANO, TIPOS_SESSAO_RESIST, METODOS } from '../catalogos.js';
 import { html, raw, data, num, tempo, lerTempo, Validador, mostrarErros, lerForm, aviso } from '../util.js';
 import { cabecalho, etiqueta, dialogo, confirmar, campo, vazio } from './ui.js';
@@ -219,7 +220,7 @@ function blocoSessao(s, i, plano, sem, avisos) {
             <button class="ex-principal" data-pe="${e.id}">
               <strong>${r ? html`<span class="rotulo-grupo">${rotulo(r)}</span> ` : ''}${e.nome}</strong>${e.ex_ativo ? '' : html` <span class="tag tag-aviso">inativo</span>`}
               <span class="${e.presc[sem] ? '' : 'ajuda'}">${textoPrescricao(e.presc[sem], e, e.metodo)}</span>
-              ${e.metodo !== 'manual' ? html`<small>${e.metodo === 'dupla' ? 'dupla progressão' : e.metodo === 'percentagem' ? `+${num(e.params.pct ?? rp.cfgProgressao().pct_carga)}%/semana` : '+volume/semana'}</small>` : ''}
+              ${e.metodo !== 'manual' ? html`<small>${e.metodo === 'dupla' ? 'dupla progressão' : e.metodo === 'percentagem' && e.tipo_carga === 'peso_corporal' && e.presc[sem]?.carga_kg < 0 ? 'menos ajuda por semana' : e.metodo === 'percentagem' ? `+${num(e.params.pct ?? rp.cfgProgressao().pct_carga)}%/semana` : '+volume/semana'}</small>` : ''}
               ${e.notas ? html`<small>${e.notas}</small>` : ''}
             </button>
             <div class="ex-mover">
@@ -314,6 +315,7 @@ const DESCANSOS = [['', '—'], [30, '0:30'], [45, '0:45'], [60, '1:00'], [75, '
 function dialogoPrescricao(plano, { pe = null, novo = null }, sem, recarregar) {
   const ex = pe || { ...novo.exercicio, tipo_registo: novo.exercicio.tipo_registo, params: {}, metodo: novo.exercicio.tipo_registo === 'resistencia' ? 'volume' : 'dupla', presc: {} };
   const resist = ex.tipo_registo === 'resistencia';
+  const pc = !resist && ex.tipo_carga === 'peso_corporal'; // a carga do plano é a extra (+) ou a assistência (−)
   // Valor por defeito: semana atual, senão a semana anterior mais próxima.
   const anterior = Object.keys(ex.presc).map(Number).filter((s) => s < sem).sort((a, b) => b - a)[0];
   const p = ex.presc[sem] || (anterior ? ex.presc[anterior] : null) || {};
@@ -330,10 +332,11 @@ function dialogoPrescricao(plano, { pe = null, novo = null }, sem, recarregar) {
       ${campo('series', 'Séries *', { tipo: 'number', valor: p.series, attrs: 'inputmode="numeric"' })}
       ${campo('reps_min', 'Reps (mín.) *', { tipo: 'number', valor: p.reps_min, attrs: 'inputmode="numeric"' })}
       ${campo('reps_max', 'Reps (máx.)', { tipo: 'number', valor: p.reps_max !== p.reps_min ? p.reps_max : '', attrs: 'inputmode="numeric"', ajuda: 'Deixa vazio se fixo.' })}
-      ${campo('carga_kg', 'Carga (kg)', { tipo: 'number', valor: p.carga_kg })}
+      ${pc ? '' : campo('carga_kg', 'Carga (kg)', { tipo: 'number', valor: p.carga_kg })}
       ${campo('rpe', 'RPE', { tipo: 'number', valor: p.rpe, ajuda: '1–10' })}
       ${campo('rir', 'RIR', { tipo: 'number', valor: p.rir, attrs: 'inputmode="numeric"' })}
     </div>
+    ${pc ? camposCargaExtra(p.carga_kg) : ''}
     ${campo('descanso_seg', 'Descanso', { tipo: 'select', valor: p.descanso_seg ?? '', opcoes: DESCANSOS })}`;
   const corpoResist = html`
     ${campo('tipo_sessao', 'Tipo *', { tipo: 'select', valor: p.tipo_sessao || 'continuo', opcoes: Object.entries(TIPOS_SESSAO_RESIST) })}
@@ -374,7 +377,7 @@ function dialogoPrescricao(plano, { pe = null, novo = null }, sem, recarregar) {
       ${pe ? html`<button type="button" class="btn btn-perigo btn-peq" id="remover">Remover do plano</button>` : ''}`,
     {
       onSubmit(form) {
-        const r = validarPrescricao(lerForm(form), resist);
+        const r = validarPrescricao(lerForm(form), resist, pc);
         if (!r.ok) return mostrarErros(form, r.erros), false;
         let peId = pe?.id;
         if (ehNovo) peId = rp.adicionarExercicioPlano(novo.sessao.id, { exercicio_id: ex.id, metodo: r.metodo, params: r.params, notas: r.notasEx });
@@ -391,6 +394,7 @@ function dialogoPrescricao(plano, { pe = null, novo = null }, sem, recarregar) {
     }
   );
   const form = d.querySelector('form');
+  ligarCargaExtra(form);
   const sync = () => {
     const m = form.metodo.value;
     d.querySelectorAll('.w-dupla').forEach((x) => (x.hidden = m !== 'dupla'));
@@ -412,7 +416,7 @@ function dialogoPrescricao(plano, { pe = null, novo = null }, sem, recarregar) {
   });
 }
 
-function validarPrescricao(f, resist) {
+function validarPrescricao(f, resist, pc = false) {
   const v = new Validador();
   const presc = {};
   if (resist) {
@@ -442,7 +446,10 @@ function validarPrescricao(f, resist) {
     presc.reps_min = v.numero('reps_min', f.reps_min, { min: 1, max: 100, inteiro: true, obrigatorio: true, nome: 'Reps' });
     presc.reps_max = v.numero('reps_max', f.reps_max, { min: 1, max: 100, inteiro: true, nome: 'Reps máx.' }) ?? presc.reps_min;
     if (presc.reps_min && presc.reps_max < presc.reps_min) v.erro('reps_max', 'Reps máx. tem de ser ≥ reps mín.');
-    presc.carga_kg = v.numero('carga_kg', f.carga_kg, { min: 0, max: 400, nome: 'Carga', unidade: 'kg' });
+    if (pc) {
+      presc.carga_kg = lerCargaExtra(f);
+      if (Number.isNaN(presc.carga_kg) || Math.abs(presc.carga_kg ?? 0) > 200) v.erro('extra_kg', 'Indica os kg (até 200).');
+    } else presc.carga_kg = v.numero('carga_kg', f.carga_kg, { min: 0, max: 400, nome: 'Carga', unidade: 'kg' });
     presc.rpe = v.numero('rpe', f.rpe, { min: 1, max: 10, nome: 'RPE' });
     if (presc.rpe != null && (presc.rpe * 2) % 1) v.erro('rpe', 'RPE em passos de 0,5.');
     presc.rir = v.numero('rir', f.rir, { min: 0, max: 10, inteiro: true, nome: 'RIR' });

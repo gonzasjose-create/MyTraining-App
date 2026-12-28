@@ -9,6 +9,7 @@ import { imagemSemana, imagemRelatorio, partilharOuDescarregar } from '../imagem
 import { linha, limparGraficos } from '../graficos.js';
 import { linkWhatsApp } from './metas.js';
 import { html, raw, data, num, tempo, hojeISO, aviso, esc } from '../util.js';
+import { prValor, prGanho, prNota, textoSerieCurto } from '../peso-corporal.js';
 import { dialogo, campo } from './ui.js';
 import { icone } from '../icones.js';
 import { ir } from '../app.js';
@@ -118,7 +119,7 @@ function blocoMetas(metas) {
 }
 function blocoPRs(prs, titulo = '🏆 Recordes') {
   if (!prs.length) return '';
-  return html`<section><h2>${titulo}</h2><ul class="rel-lista">${prs.slice(0, 6).map((p) => html`<li><strong>${p.nome}</strong>: ${num(p.valor)} kg <small>(1RM est. · ${num(p.carga, 2)} × ${p.reps} · ${data(p.data).slice(0, 5)} · +${num(p.valor - p.anterior)} kg, +${num(p.ganho, 0)}%)</small></li>`)}</ul></section>`;
+  return html`<section><h2>${titulo}</h2><ul class="rel-lista">${prs.slice(0, 6).map((p) => html`<li><strong>${p.nome}</strong>: ${prValor(p)} <small>(${prNota(p)}${p.tipo === 'rm' ? ` · ${textoSerieCurto(p)}` : ''} · ${data(p.data).slice(0, 5)} · ${prGanho(p)}, +${num(p.ganho, 0)}%)</small></li>`)}</ul></section>`;
 }
 
 // ---------------------------------------------------------------- Resumo semanal
@@ -145,7 +146,7 @@ function corpoSemana(c, r, marca, t) {
       ${kpi(`🔥 ${r.streak}`, 'semanas seguidas')}
       ${kpi(r.prs.length, r.prs.length === 1 ? 'recorde' : 'recordes')}
     </div>
-    ${r.pcReps && !r.pcIncluido ? html`<p class="rel-nota">+ ${r.pcReps} repetições com peso corporal (${r.pcSeries} séries)</p>` : ''}
+    ${r.pcReps ? html`<p class="rel-nota">+ ${r.pcReps} repetições com peso corporal (${r.pcSeries} séries)</p>` : ''}
     ${r.sessoes === 0 ? html`<p class="rel-frase">Esta semana não houve treinos registados — a próxima é uma boa oportunidade para retomar o ritmo! 💪</p>`
       : r.combinado && r.sessoes >= r.combinado ? html`<p class="rel-frase">Cumpriste tudo o que estava combinado esta semana. Excelente! 👏</p>`
       : html`<p class="rel-frase">Cada treino conta — bom trabalho esta semana! 💪</p>`}

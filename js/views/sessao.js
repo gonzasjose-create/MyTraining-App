@@ -6,10 +6,13 @@ import { somarDias } from '../analise.js';
 import { verificarContraindicacao, def } from '../repo.js';
 import { pacoteParaData } from '../repo-pacotes.js';
 import { epley } from '../calc.js';
-import { DEFINICOES_PADRAO, ESTADOS_SESSAO, TIPOS_SESSAO, PASSOS_CARGA } from '../catalogos.js';
+import { ehPC, extraDe, baseCorporal, cargaTotal, comSinal, textoTotal, textoPeso, textoSerieCurto, prValor, prAntes } from '../peso-corporal.js';
+import { validarSerie } from '../validar-serie.js';
+import { DEFINICOES_PADRAO, ESTADOS_SESSAO, TIPOS_SESSAO } from '../catalogos.js';
 import { html, raw, data, num, numCarga, tempo, lerNum, lerTempo, aviso, Validador, mostrarErros, lerForm } from '../util.js';
 import { cabecalho, etiqueta, dialogo, confirmar, campo, folhaAcoes } from './ui.js';
 import { criarRoleta } from './roleta.js';
+import { dialogoPeso, camposCargaExtra, ligarCargaExtra, lerCargaExtra } from './peso.js';
 import { icone } from '../icones.js';
 import { dialogoEscolherExercicio } from './escolher-exercicio.js';
 import { ir } from '../app.js';
@@ -36,7 +39,7 @@ function lerAtual(s) {
   try { const a = JSON.parse(localStorage.getItem(CHAVE_ATUAL)); return a?.treino === idTreino(s) ? a : null; } catch { return null; }
 }
 function gravarAtual(s, sexId) {
-  try { localStorage.setItem(CHAVE_ATUAL, JSON.stringify({ treino: idTreino(s), sexId, passo: ui.passo })); } catch { /* sem storage */ }
+  try { localStorage.setItem(CHAVE_ATUAL, JSON.stringify({ treino: idTreino(s), sexId })); } catch { /* sem storage */ }
 }
 const pendentes = (e) => e.series.filter((x) => x.estado === 'pendente').length;
 // Sem foco guardado: no grupo, o exercício com menos séries feitas (alternância A1, A2, A1…).
@@ -61,8 +64,9 @@ function seguinteDepois(s, e, serieId) {
 }
 
 export function vistaSessao(el, { sessaoId, terminar }) {
-  const s = rs.obterSessao(+sessaoId);
+  let s = rs.obterSessao(+sessaoId);
   if (!s) return ir('/');
+  if (s.estado === 'em_curso') { rs.sincronizarPeso(s.id); s = rs.obterSessao(s.id); } // peso corporal mais recente
   if (s.estado === 'agendada') return vistaAgendada(el, s);
   if (s.estado !== 'em_curso') return vistaEdicao(el, s);
   const limpar = vistaVivo(el, s);
@@ -136,7 +140,7 @@ function largarWakeLock() {
 // ====================================================================== MODO TREINO
 function vistaVivo(el, s) {
   document.body.classList.add('modo-treino');
-  if (ui.sessaoId !== idTreino(s)) ui = { sessaoId: idTreino(s), sexAtual: lerAtual(s)?.sexId ?? null, passo: lerAtual(s)?.passo ?? null };
+  if (ui.sessaoId !== idTreino(s)) ui = { sessaoId: idTreino(s), sexAtual: lerAtual(s)?.sexId ?? null };
   const render = () => {
     const s2 = rs.obterSessao(s.id);
     if (!s2 || s2.estado !== 'em_curso') return ir(s2 ? `/sessao/${s.id}` : '/');
@@ -191,7 +195,6 @@ const ecraLargo = () => window.matchMedia('(min-width: 900px)').matches;
 function desenharVivo(el, s, render) {
   sMem = s;
   const cfg = cfgTreino();
-  ui.passo ??= cfg.passo_kg;
   const atual = s.exercicios.find((e) => e.id === ui.sexAtual) || primeiroPorFazer(s) || s.exercicios[0];
   ui.sexAtual = atual?.id ?? null;
   gravarAtual(s, ui.sexAtual);
@@ -257,9 +260,13 @@ function chips(lista, alvo, ids = {}) {
 // "40 kg × 6 · RPE 8"; sem carga: "6 reps · RPE 8".
 const textoCargaReps = (kg, reps, rpe) =>
   [[kg != null ? `${numCarga(kg)} kg` : '', reps != null ? (kg != null ? `× ${reps}` : `${reps} reps`) : ''].filter(Boolean).join(' '), rpe != null ? `RPE ${num(rpe)}` : ''].filter(Boolean).join(' · ');
-const textoSerie = (x) => textoCargaReps(x.carga_kg, x.reps, x.rpe) || '—';
-const textoPlano = (x) => x.plan_texto || textoCargaReps(x.plan_carga_kg, x.plan_reps, x.plan_rpe);
-const cargaReps = (x) => (x.carga_kg != null ? `${numCarga(x.carga_kg)}×${x.reps}` : `${x.reps} reps`);
+// Peso corporal: só as repetições; com carga: "+10 kg (82,3 kg) × 6 · RPE 8".
+const textoPC = (extra, total, reps, rpe) =>
+  [extra ? `${comSinal(extra)} kg${total != null ? ` (${numCarga(total)} kg)` : ''}${reps != null ? ` × ${reps}` : ''}` : reps != null ? `${reps} reps` : '', rpe != null ? `RPE ${num(rpe)}` : ''].filter(Boolean).join(' · ');
+const textoSerie = (x) => (ehPC(x) ? textoPC(x.carga_extra_kg, x.carga_kg, x.reps, x.rpe) : textoCargaReps(x.carga_kg, x.reps, x.rpe)) || '—';
+const textoPlano = (x) => x.plan_texto || (ehPC(x) ? textoPC(x.plan_carga_kg, null, x.plan_reps, x.plan_rpe) : textoCargaReps(x.plan_carga_kg, x.plan_reps, x.plan_rpe));
+const cargaReps = (x) => (ehPC(x) ? (x.carga_extra_kg ? `${comSinal(x.carga_extra_kg)}×${x.reps}` : `${x.reps} reps`) : x.carga_kg != null ? `${numCarga(x.carga_kg)}×${x.reps}` : `${x.reps} reps`);
+const textoPR = (p) => `${p.exercicio}: ${prValor(p)}`;
 
 // Lista compacta de exercícios: recolhida no telemóvel; sempre aberta (à esquerda) no tablet.
 function listaExercicios(s, rot, proxId) {
@@ -296,12 +303,13 @@ function faixaGrupo(s, e, rot, aSeguir) {
     ${icone('ligar')}<small>${nomeGrupo(membros.length)} ${r.letra}: ${texto}</small></button>`;
 }
 
+let histAtual = null; // histórico do exercício em foco (recordes enquanto se edita)
 function cartaoAtual(s, e, cfg, rot = new Map(), aSeguir = null) {
   const resist = e.tipo_registo === 'resistencia';
   const hist = resist ? { ultima: null, melhor: null } : rs.historicoExercicio(s.cliente_id, e.exercicio_id, s.id);
   const ci = verificarContraindicacao(s.cliente_id, e.exercicio_id);
   const editar = e.series.find((x) => x.estado === 'pendente');
-  const melhorValor = hist.melhor?.valor ?? null;
+  histAtual = hist;
   const notas = [e.substituido_nome && `Substitui ${e.substituido_nome}`, e.notas_plano && `Plano: ${e.notas_plano}`, e.notas].filter(Boolean);
 
   return html`<section class="vt-cartao ex-atual" data-sex="${e.id}">
@@ -312,16 +320,16 @@ function cartaoAtual(s, e, cfg, rot = new Map(), aSeguir = null) {
       <p>${ci.alternativas.length ? `Alternativas: ${ci.alternativas.map((a) => a.nome).join(', ')}` : 'Sem alternativas na biblioteca.'}</p></details>` : ''}
     ${editar ? editorSerie(e, editar, hist, resist) : html`<p class="vt-completo">${icone('visto')} Exercício completo</p>`}
     <div class="vt-series">
-      ${e.series.map((x) => linhaSerie(x, melhorValor, resist, x.id === editar?.id))}
+      ${e.series.map((x) => linhaSerie(x, hist, resist, x.id === editar?.id))}
       <button class="vt-serie vt-acrescentar" data-acao="add-serie" data-sex="${e.id}"><span class="n">${icone('acrescentar')}</span><span class="t">Série extra</span></button>
     </div>
   </section>`;
 }
 
 // Linha simples de uma série; tocar abre a folha com "Editar" e "Eliminar".
-function linhaSerie(x, melhor, resist, atual = false) {
+function linhaSerie(x, hist, resist, atual = false) {
   const r = !resist && x.estado === 'feita' && x.qualidade >= 1 && !x.aquecimento ? epley(x.carga_kg, x.reps) : null;
-  const pr = r && melhor != null && r.valor > melhor;
+  const pr = !resist && x.estado === 'feita' && rs.recordeDaSerie(x, hist);
   const feito = resist ? [x.duracao_seg ? tempo(x.duracao_seg) : null, x.distancia_m ? `${num(x.distancia_m / 1000, 2)} km` : null, x.fc_media ? `${x.fc_media} bpm` : null, x.rpe ? `RPE ${num(x.rpe)}` : null].filter(Boolean).join(' · ') : textoSerie(x);
   const texto = atual ? 'agora' : x.estado === 'saltada' ? 'saltada' : x.estado === 'pendente' ? textoPlano(x) || 'por fazer' : feito;
   const marcas = [x.aquecimento && 'aquec.', x.estado === 'feita' && x.qualidade === 0 && 'técnica 0', x.dor && `dor${x.dor_local ? `: ${x.dor_local}` : ''}`, x.notas && 'nota'].filter(Boolean).join(' · ');
@@ -358,21 +366,29 @@ function editorSerie(e, x, hist, resist) {
       ${ajuste('RPE', 'rpe', x.rpe)}${escondidos(x)}</div>`;
 
   const { ultima, melhor } = hist;
-  const m = melhor?.valor ?? null;
-  const r = x.qualidade >= 1 && !x.aquecimento ? epley(x.carga_kg, x.reps) : null;
-  return html`<div class="serie-editor vt-editor" data-serie="${x.id}">${cab}
-    <div class="vt-carga">
-      <div id="roleta"></div>
-      <input type="hidden" data-campo="carga_kg" value="${x.carga_kg ?? ''}">
-      <dl class="vt-refs">
+  const pc = ehPC(x);
+  const comCarga = !pc || x.carga_extra_kg != null; // peso corporal: a carga só existe se for aberta à mão
+  const maxReps = pc && hist.registos?.length ? Math.max(...hist.registos.map((y) => y.reps)) : null;
+  const refs = html`<dl class="vt-refs">
         <div><dt>Plano</dt><dd>${textoPlano(x) || '—'}${x.plan_rir != null ? html` <small>RIR ${x.plan_rir}</small>` : ''}</dd></div>
         <div><dt>Última sessão${ultima ? ` · ${data(ultima.data).slice(0, 5)}` : ''}</dt><dd>${ultima ? ultima.series.map((y) => html`<span>${cargaReps(y)}</span>`) : '—'}</dd></div>
-        <div><dt>Melhor 1RM est.</dt><dd>${melhor ? `${num(melhor.valor)} kg` : '—'}</dd></div>
-        <div class="e1rm" id="e1rm" data-melhor="${m ?? ''}">${raw(textoE1rm(r, m))}</div>
-      </dl>
-    </div>
-    <div class="vt-passo" role="group" aria-label="Passo da carga em kg"><span>Passo</span>
-      <div class="vt-seg">${PASSOS_CARGA.map((p) => html`<button type="button" class="${ui.passo === p ? 'ativo' : ''}" aria-pressed="${ui.passo === p ? 'true' : 'false'}" data-acao="passo" data-v="${p}">${num(p, 2)}</button>`)}</div></div>
+        <div><dt>${pc ? 'Melhor' : 'Melhor 1RM est.'}</dt><dd>${[maxReps && `${maxReps} reps`, melhor && `${pc ? '1RM ' : ''}${num(melhor.valor)} kg`].filter(Boolean).map((t) => html`<span>${t}</span>`)}${maxReps || melhor ? '' : '—'}</dd></div>
+        <div class="e1rm" id="e1rm">${raw(textoE1rm(x))}</div>
+      </dl>`;
+  return html`<div class="serie-editor vt-editor" data-serie="${x.id}" ${pc ? raw(`data-pct="${+x.peso_corporal_pct}" data-peso="${x.peso_corporal_kg == null ? '' : +x.peso_corporal_kg}"`) : ''}>${cab}
+    ${pc ? html`<div class="vt-pc">
+      ${x.peso_corporal_kg != null
+        ? html`<div class="vt-peso"><span><small>Peso corporal</small>${textoPeso(x.peso_corporal_kg, x.peso_corporal_pct)}</span><button type="button" class="vt-liga" data-acao="peso">Atualizar</button></div>`
+        : html`<div class="vt-peso falta"><span>Sem peso registado</span><button type="button" class="vt-liga" data-acao="peso">Registar peso</button></div>`}
+      ${comCarga ? html`<p class="vt-total" id="total" aria-live="polite">${textoTotalPC(x)}</p>
+        <div class="vt-carga"><div id="roleta"></div><input type="hidden" data-campo="carga_extra_kg" value="${x.carga_extra_kg}">${refs}</div>
+        <button type="button" class="vt-abrir-carga" data-acao="tirar-carga">Remover carga (só repetições)</button>`
+      : html`${refs}<button type="button" class="vt-abrir-carga" data-acao="abrir-carga" aria-label="Acrescentar carga extra ou assistência">${icone('acrescentar')} Carga</button>`}
+    </div>` : html`<div class="vt-carga">
+      <div id="roleta"></div>
+      <input type="hidden" data-campo="carga_kg" value="${x.carga_kg ?? ''}">
+      ${refs}
+    </div>`}
     <div class="vt-campos">
       ${ajuste('Reps', 'reps', x.reps, 'numeric')}
       ${ajuste('RPE', 'rpe', x.rpe)}
@@ -382,14 +398,34 @@ function editorSerie(e, x, hist, resist) {
     </div>${escondidos(x)}</div>`;
 }
 
-// Roleta da carga: 0 = peso corporal (sem carga). Só grava quando pára (onMudar).
+// "72,3 kg + 10 kg = 82,3 kg"; a 0, explica o que fazer; sem peso registado, só a diferença.
+const textoTotalPC = (x) =>
+  !x.carga_extra_kg ? '+ colete · − banda'
+    : x.peso_corporal_kg == null ? `Peso corporal ${x.carga_extra_kg > 0 ? '+' : '−'} ${numCarga(Math.abs(x.carga_extra_kg))} kg`
+    : textoTotal(x.peso_corporal_kg, x.peso_corporal_pct, x.carga_extra_kg);
+
+// Roleta da carga: 0 = sem carga. Só grava quando pára (onMudar).
+// Peso corporal: escolhe-se a diferença (+ carga extra, − assistência) e o total aparece por cima.
 function montarRoleta(el, cfg, editar) {
   roleta = null;
   const alvo = el.querySelector('#roleta');
   if (!alvo) return;
+  if (ehPC(editar)) {
+    const campoExtra = el.querySelector('input[data-campo="carga_extra_kg"]');
+    const base = baseCorporal(editar.peso_corporal_kg, editar.peso_corporal_pct);
+    roleta = criarRoleta(alvo, {
+      valor: editar.carga_extra_kg, vazio: 0, min: -Math.floor(((base ?? 150) - 0.01) / 5) * 5, max: Math.min(200, cfg.roleta_max), passo: cfg.passo_roleta_kg, vibrar: cfg.vibrar_roleta,
+      rotulo: 'Carga extra (+) ou assistência (−) em kg', unidade: 'kg', formatar: comSinal, sinal: true,
+      onMudar(v) {
+        campoExtra.value = String(v || 0);
+        campoExtra.dispatchEvent(new Event('input', { bubbles: true }));
+      },
+    });
+    return;
+  }
   const campoCarga = el.querySelector('input[data-campo="carga_kg"]');
   roleta = criarRoleta(alvo, {
-    valor: editar.carga_kg, min: cfg.roleta_min, max: cfg.roleta_max, passo: ui.passo, vibrar: cfg.vibrar_roleta,
+    valor: editar.carga_kg, min: cfg.roleta_min, max: cfg.roleta_max, passo: cfg.passo_roleta_kg, vibrar: cfg.vibrar_roleta,
     rotulo: 'Carga em kg', unidade: 'kg', textoZero: 'sem carga',
     onMudar(v) {
       campoCarga.value = v ? String(v) : '';
@@ -399,10 +435,10 @@ function montarRoleta(el, cfg, editar) {
 }
 
 // Devolve HTML (só números formatados e texto fixo — sem dados do utilizador).
-function textoE1rm(r, melhor) {
-  if (!r) return '';
-  const pr = melhor != null && r.valor > melhor;
-  return `1RM est.: <strong>${num(r.valor)} kg</strong>${r.baixaFiabilidade ? ' <small>(&gt;10 reps, baixa fiabilidade)</small>' : ''}${pr ? ' <span class="tag tag-pr">PR</span>' : ''}`;
+function textoE1rm(x) {
+  const r = x.qualidade >= 1 && !x.aquecimento ? epley(x.carga_kg, x.reps) : null;
+  const pr = rs.recordeDaSerie(x, histAtual) ? ' <span class="tag tag-pr">PR</span>' : '';
+  return `${r ? `1RM est.: <strong>${num(r.valor)} kg</strong>${r.baixaFiabilidade ? ' <small>(&gt;10 reps, baixa fiabilidade)</small>' : ''}` : ''}${pr}`;
 }
 
 function blocoReavaliacao(s) {
@@ -421,7 +457,12 @@ function lerSerieDoEditor(ed) {
   // Só inputs: os botões −/+ também têm data-campo. A carga vem do input escondido que a roleta atualiza ao parar.
   const v = (c) => ed.querySelector(`input[data-campo="${c}"]`)?.value;
   const q = ed.querySelector('.segmentado .ativo');
+  const extra = v('carga_extra_kg'); // só existe se a carga estiver aberta (peso corporal)
+  const pct = ed.dataset.pct ? +ed.dataset.pct : null;
+  const peso = ed.dataset.peso ? +ed.dataset.peso : null;
   return {
+    ...(extra !== undefined ? { carga_extra_kg: lerNum(extra) ?? 0, base: baseCorporal(peso, pct) } : {}),
+    ...(pct != null ? { peso_corporal_pct: pct, peso_corporal_kg: peso } : {}),
     carga_kg: lerNum(v('carga_kg')), reps: lerNum(v('reps')), rpe: lerNum(v('rpe')), rir: lerNum(v('rir')),
     qualidade: q ? +q.dataset.v : 2,
     aquecimento: +v('aquecimento') || 0,
@@ -429,27 +470,6 @@ function lerSerieDoEditor(ed) {
     dor_local: v('dor_local')?.trim() || null, notas: v('notas')?.trim() || null,
     duracao_txt: v('duracao'), distancia_km: lerNum(v('distancia')), fc_media: lerNum(v('fc_media')),
   };
-}
-
-// Valida valores impossíveis; devolve { ok, erro, campos } prontos a gravar.
-export function validarSerie(d, resist) {
-  const erro = (m) => ({ ok: false, erro: m });
-  const nan = (x) => x != null && isNaN(x);
-  if (resist) {
-    const dur = d.duracao_txt ? lerTempo(d.duracao_txt) : null;
-    if (d.duracao_txt && dur == null) return erro('Duração inválida (usa m:ss ou h:mm:ss).');
-    if (dur != null && (dur < 10 || dur > 6 * 3600)) return erro('Duração impossível (entre 0:10 e 6:00:00).');
-    if (nan(d.distancia_km) || (d.distancia_km != null && (d.distancia_km <= 0 || d.distancia_km > 100))) return erro('Distância impossível (0–100 km).');
-    if (nan(d.fc_media) || (d.fc_media != null && (d.fc_media < 40 || d.fc_media > 230))) return erro('FC média impossível (40–230 bpm).');
-    if (nan(d.rpe) || (d.rpe != null && (d.rpe < 1 || d.rpe > 10))) return erro('RPE entre 1 e 10.');
-    return { ok: true, campos: { duracao_seg: dur, distancia_m: d.distancia_km != null ? Math.round(d.distancia_km * 1000) : null, fc_media: d.fc_media != null ? Math.round(d.fc_media) : null, rpe: d.rpe, dor: d.dor, dor_local: d.dor ? d.dor_local : null, notas: d.notas } };
-  }
-  if (nan(d.carga_kg) || (d.carga_kg != null && (d.carga_kg < 0 || d.carga_kg > 400))) return erro('Carga impossível (0 a 400 kg).');
-  if (nan(d.reps) || (d.reps != null && (d.reps < 0 || d.reps > 100 || !Number.isInteger(d.reps)))) return erro('Repetições impossíveis (número inteiro de 0 a 100).');
-  if (d.reps == null) return erro('Indica as repetições feitas.');
-  if (nan(d.rpe) || (d.rpe != null && (d.rpe < 1 || d.rpe > 10 || (d.rpe * 2) % 1))) return erro('RPE entre 1 e 10, em passos de 0,5.');
-  if (nan(d.rir) || (d.rir != null && (d.rir < 0 || d.rir > 10 || !Number.isInteger(d.rir)))) return erro('RIR inteiro entre 0 e 10.');
-  return { ok: true, campos: { carga_kg: d.carga_kg, reps: d.reps, rpe: d.rpe, rir: d.rir, qualidade: d.qualidade, aquecimento: d.aquecimento ? 1 : 0, dor: d.dor, dor_local: d.dor ? d.dor_local : null, notas: d.notas } };
 }
 
 let guardarAtraso = null;
@@ -486,8 +506,10 @@ function ligarEventosVivo(el, s, render) {
     const alvo = ed?.querySelector('#e1rm');
     if (!alvo) return;
     const d = lerSerieDoEditor(ed);
-    const melhor = alvo.dataset.melhor === '' ? null : +alvo.dataset.melhor;
-    alvo.innerHTML = textoE1rm(d.qualidade >= 1 && !d.aquecimento ? epley(d.carga_kg, d.reps) : null, melhor);
+    if (ehPC(d)) d.carga_kg = cargaTotal(d.peso_corporal_kg, d.peso_corporal_pct, d.carga_extra_kg);
+    alvo.innerHTML = textoE1rm(d);
+    const total = ed.querySelector('#total');
+    if (total) total.textContent = textoTotalPC(d);
   };
 
   el.oninput = (ev) => {
@@ -606,13 +628,20 @@ function ligarEventosVivo(el, s, render) {
     if (b) agir(b);
   };
   // Ações que mudam de ecrã ou redesenham: primeiro grava-se o que está a ser editado.
-  const GRAVAR_ANTES = ['mais', 'menu-treino', 'linha-serie', 'selecionar', 'pausa', 'terminar', 'add-ex', 'add-serie', 'grupo-cfg'];
+  const GRAVAR_ANTES = ['peso', 'abrir-carga', 'tirar-carga', 'mais', 'menu-treino', 'linha-serie', 'selecionar', 'pausa', 'terminar', 'add-ex', 'add-serie', 'grupo-cfg'];
   async function agir(b) {
     const acao = b.dataset.acao;
     const ed = editor();
     if (GRAVAR_ANTES.includes(acao)) guardarJa();
 
     switch (acao) {
+      // Peso corporal: atualizar o peso; abrir ou tirar a carga (extra/assistência) desta série.
+      case 'peso':
+        return dialogoPeso(s.cliente_id, { dia: s.data, onGuardado: render });
+      case 'abrir-carga':
+      case 'tirar-carga':
+        rs.atualizarSerie(serieId(), { carga_extra_kg: acao === 'abrir-carga' ? 0 : null });
+        return render();
       case 'mais':
         return folhaMais(+b.dataset.sex);
       case 'menu-treino':
@@ -699,12 +728,6 @@ function ligarEventosVivo(el, s, render) {
         agendarGravacao();
         return;
       }
-      case 'passo':
-        ui.passo = +b.dataset.v;
-        gravarAtual(s, ui.sexAtual);
-        roleta?.passo(ui.passo);
-        el.querySelectorAll('[data-acao="passo"]').forEach((x) => { x.classList.toggle('ativo', x === b); x.setAttribute('aria-pressed', String(x === b)); });
-        return;
       case 'qualidade':
         b.parentElement.querySelectorAll('button').forEach((x) => { x.classList.toggle('ativo', x === b); x.setAttribute('aria-pressed', String(x === b)); });
         atualizarE1rm();
@@ -720,7 +743,7 @@ function ligarEventosVivo(el, s, render) {
         const e = s.exercicios.find((x) => x.series.some((y) => y.id === id));
         const n = e.series.find((y) => y.id === id).n;
         const ant = e.series.filter((y) => y.n < n && y.estado === 'feita').pop();
-        if (ant) rs.atualizarSerie(id, { carga_kg: ant.carga_kg, reps: ant.reps, rpe: ant.rpe, rir: ant.rir, qualidade: ant.qualidade });
+        if (ant) rs.atualizarSerie(id, { carga_kg: ant.carga_kg, carga_extra_kg: extraDe(ant) || null, reps: ant.reps, rpe: ant.rpe, rir: ant.rir, qualidade: ant.qualidade });
         return render();
       }
       case 'concluir': {
@@ -851,6 +874,8 @@ function ligarEventosVivo(el, s, render) {
   }
 }
 
+const avisoSemPeso = (res) => (res.semPeso ? html`<div class="caixa caixa-aviso">${res.semPeso} série(s) de peso corporal sem o peso do cliente: contam as repetições, mas não o volume em kg.</div>` : '');
+
 // ---------------------------------------------------------------- Terminar
 function dialogoTerminar(s) {
   const res = rs.resumoSessao(s);
@@ -872,7 +897,8 @@ function dialogoTerminar(s) {
         <div class="kpi"><span>${num(res.volume, 0)}</span>volume (kg)</div>
       </div>
       <p>RPE médio das séries: <strong>${res.rpeMedio != null ? num(res.rpeMedio) : '—'}</strong></p>
-      ${res.prs.length ? html`<div class="caixa caixa-ok"><strong>🏆 Recordes (1RM est.)</strong><ul>${res.prs.map((p) => html`<li>${p.exercicio}: ${num(p.valor)} kg (${num(p.carga)}×${p.reps}) — antes ${num(p.anterior)} kg</li>`)}</ul></div>` : ''}
+      ${res.prs.length ? html`<div class="caixa caixa-ok"><strong>🏆 Recordes</strong><ul>${res.prs.map((p) => html`<li>${textoPR(p)}${p.tipo === 'rm' ? ` de 1RM est. (${textoSerieCurto(p)})` : ''} — antes ${prAntes(p)}</li>`)}</ul></div>` : ''}
+      ${avisoSemPeso(res)}
       ${pendentes > 0 ? html`<div class="caixa caixa-aviso">${pendentes} série(s) por fazer ficam marcadas como saltadas.</div>` : ''}
       ${res.notas.length ? html`<h4>Notas</h4><ul class="ajuda">${res.notas.map((n) => html`<li><strong>${n.onde}:</strong> ${n.texto}</li>`)}</ul>` : ''}
       <hr>
@@ -946,7 +972,8 @@ function vistaEdicao(el, s) {
       <div class="kpi"><span>${res.feitas}/${res.total}</span>séries</div>
       <div class="kpi"><span>${num(res.volume, 0)}</span>volume (kg)</div>
     </div>
-    ${res.prs.length ? html`<div class="caixa caixa-ok">🏆 ${res.prs.map((p) => `${p.exercicio}: ${num(p.valor)} kg`).join(' · ')}</div>` : ''}` : ''}
+    ${res.prs.length ? html`<div class="caixa caixa-ok">🏆 ${res.prs.map(textoPR).join(' · ')}</div>` : ''}
+    ${avisoSemPeso(res)}${res.semPeso ? html`<button class="btn btn-sec btn-peq" data-acao="peso">Registar peso</button>` : ''}` : ''}
 
     <form id="f-sessao" class="form" novalidate><fieldset><legend>Dados da sessão</legend>
       <div class="grelha-3">
@@ -1044,6 +1071,8 @@ function vistaEdicao(el, s) {
     if (!b) return;
     const ex = s.exercicios.find((e) => e.id === +b.dataset.sex);
     switch (b.dataset.acao) {
+      case 'peso':
+        return dialogoPeso(s.cliente_id, { dia: s.data, onGuardado: recarregar });
       case 'rever-ok':
         rs.confirmarRevisao(s.id);
         aviso('Revisto.');
@@ -1108,6 +1137,7 @@ function linhaSerieEdicao(x, e) {
 
 function dialogoSerie(x, e, recarregar) {
   const resist = e.tipo_registo === 'resistencia';
+  const pc = !resist && ehPC(x);
   const d = dialogo(
     `${e.nome} · série ${x.n}`,
     html`${campo('estado', 'Estado', { tipo: 'select', valor: x.estado, opcoes: [['feita', 'Feita'], ['saltada', 'Saltada'], ['pendente', 'Por fazer']] })}
@@ -1117,8 +1147,8 @@ function dialogoSerie(x, e, recarregar) {
             ${campo('distancia', 'Distância (km)', { tipo: 'number', valor: x.distancia_m ? x.distancia_m / 1000 : '' })}
             ${campo('fc_media', 'FC média', { tipo: 'number', valor: x.fc_media })}
             ${campo('rpe', 'RPE', { tipo: 'number', valor: x.rpe })}</div>`
-        : html`<div class="grelha-2">
-            ${campo('carga_kg', 'Carga (kg)', { tipo: 'number', valor: x.carga_kg })}
+        : html`${pc ? html`<p class="ajuda">Peso corporal: ${textoPeso(x.peso_corporal_kg, x.peso_corporal_pct) || 'sem peso registado'}</p>${camposCargaExtra(x.carga_extra_kg)}` : ''}<div class="grelha-2">
+            ${pc ? '' : campo('carga_kg', 'Carga (kg)', { tipo: 'number', valor: x.carga_kg })}
             ${campo('reps', 'Reps', { tipo: 'number', valor: x.reps, attrs: 'inputmode="numeric"' })}
             ${campo('rpe', 'RPE', { tipo: 'number', valor: x.rpe })}
             ${campo('rir', 'RIR', { tipo: 'number', valor: x.rir, attrs: 'inputmode="numeric"' })}</div>
@@ -1132,6 +1162,7 @@ function dialogoSerie(x, e, recarregar) {
       onSubmit(form) {
         const f = lerForm(form);
         const r = validarSerie({
+          ...(pc ? { carga_extra_kg: lerCargaExtra(f), base: baseCorporal(x.peso_corporal_kg, x.peso_corporal_pct) } : {}),
           carga_kg: lerNum(f.carga_kg), reps: lerNum(f.reps), rpe: lerNum(f.rpe), rir: lerNum(f.rir), qualidade: f.qualidade != null ? +f.qualidade : 2, aquecimento: f.aquecimento,
           dor: f.dor_chk ? 1 : 0, dor_local: f.dor_local?.trim() || null, notas: f.notas?.trim() || null,
           duracao_txt: f.duracao, distancia_km: lerNum(f.distancia), fc_media: lerNum(f.fc_media),
@@ -1144,6 +1175,7 @@ function dialogoSerie(x, e, recarregar) {
       },
     }
   );
+  ligarCargaExtra(d);
   d.querySelector('#apagar-serie').onclick = async () => {
     d.fechar();
     if (!(await confirmar('Apagar esta série?', { textoOk: 'Apagar' }))) return;

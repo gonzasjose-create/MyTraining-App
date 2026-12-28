@@ -1,14 +1,15 @@
 // Registo de sessões — ÚNICA fonte de verdade do realizado.
 // O registo manual (depois da sessão) e o Modo Treino (em tempo real) usam estas mesmas funções.
 import { todos, um, escalar, executar, inserir, atualizar, transacao, gravarAgora } from './db.js';
-import { obterPlano, moverEmGrupos, apagarComGrupos, ligarAoSeguinte, desligarDoSeguinte, definirDescansosGrupo } from './repo-planos.js';
+import { CARGA_PLANO, obterPlano, moverEmGrupos, apagarComGrupos, ligarAoSeguinte, desligarDoSeguinte, definirDescansosGrupo } from './repo-planos.js';
 import { pacoteParaData } from './repo-pacotes.js';
 import { textoPrescricao } from './progressao.js';
 import { epley } from './calc.js';
 import { hojeISO } from './util.js';
 import { agoraMs } from './relogio.js';
-import { def } from './repo.js';
+import { def, pesoEm, guardarPeso } from './repo.js';
 import { DEFINICOES_PADRAO, ESTADOS_SESSAO } from './catalogos.js';
+import { ehPC, cargaTotal, instantaneo, extraDe, recordePC, melhorRecorde } from './peso-corporal.js';
 
 // ---------------------------------------------------------------- Tempo
 const p2 = (n) => String(n).padStart(2, '0');
@@ -70,11 +71,69 @@ export function sessaoDuplicada(clienteId, data, hora, excluirId = null) {
   );
 }
 
+// ---------------------------------------------------------------- Peso corporal nas séries
+const cargaDoExercicio = (id) => um('SELECT tipo_carga, peso_corporal_pct AS pct FROM exercicios WHERE id = ?', [id]) || {};
+const pesoNaData = (clienteId, data) => pesoEm(clienteId, data)?.peso_kg ?? null;
+const pesoDaSessao = (sessaoId) => {
+  const s = um('SELECT cliente_id, data FROM sessoes WHERE id = ?', [sessaoId]);
+  return s ? pesoNaData(s.cliente_id, s.data) : null;
+};
+const SEM_PC = { peso_corporal_kg: null, peso_corporal_pct: null, carga_extra_kg: null, peso_fixo: 0 };
+// A carga total é sempre recalculada aqui a partir do peso guardado na série + carga extra.
+function comTotal(id, campos) {
+  const x = um('SELECT peso_corporal_kg, peso_corporal_pct, carga_extra_kg FROM sessao_series WHERE id = ?', [id]);
+  if (!ehPC(x)) { const { carga_extra_kg, ...resto } = campos; return resto; }
+  const { carga_kg, ...resto } = campos;
+  const y = { ...x, ...resto };
+  return { ...resto, carga_kg: cargaTotal(y.peso_corporal_kg, y.peso_corporal_pct, y.carga_extra_kg) };
+}
+// Põe as séries de uma sessão com o peso certo. As já concluídas mantêm o peso com que foram feitas; só
+// recebem peso se ainda não tinham nenhum. Num treino em curso, as pendentes seguem o peso mais recente
+// (e passam a "peso corporal" se o exercício tiver sido marcado assim entretanto).
+export function sincronizarPeso(sessaoId) {
+  const s = um('SELECT * FROM sessoes WHERE id = ?', [sessaoId]);
+  if (!s) return;
+  const peso = pesoNaData(s.cliente_id, s.data);
+  const emCurso = s.estado === 'em_curso';
+  const linhas = todos(
+    `SELECT y.*, e.tipo_carga, e.peso_corporal_pct AS ex_pct FROM sessao_series y JOIN sessao_exercicios x ON x.id = y.sessao_exercicio_id
+     JOIN exercicios e ON e.id = x.exercicio_id WHERE x.sessao_id = ? AND e.tipo_registo = 'forca'`, [sessaoId]);
+  let mudou = false;
+  transacao(() => {
+    for (const y of linhas) {
+      const livre = emCurso && y.estado !== 'feita' && !y.peso_fixo;
+      if (!ehPC(y)) {
+        if (!livre || y.tipo_carga !== 'peso_corporal') continue;
+        atualizar('sessao_series', y.id, instantaneo(peso, y.ex_pct, y.carga_kg || null));
+      } else if (peso != null && peso !== y.peso_corporal_kg && (y.peso_corporal_kg == null || livre))
+        atualizar('sessao_series', y.id, instantaneo(peso, y.peso_corporal_pct, y.carga_extra_kg));
+      else continue;
+      mudou = true;
+    }
+  });
+  if (mudou) gravarAgora();
+}
+
+// Depois de uma pesagem nova (ficha, treino ou avaliação): atualiza o treino em curso e preenche as séries
+// que tinham ficado sem peso desde essa data. As que já têm peso não mudam.
+export function aplicarPesoNovo(clienteId, data) {
+  for (const s of todos(
+    `SELECT s.id FROM sessoes s WHERE s.cliente_id = ? AND s.data >= ? AND (s.estado = 'em_curso' OR EXISTS (
+       SELECT 1 FROM sessao_series y JOIN sessao_exercicios x ON x.id = y.sessao_exercicio_id
+       WHERE x.sessao_id = s.id AND y.peso_corporal_pct IS NOT NULL AND y.peso_corporal_kg IS NULL))`, [clienteId, data]
+  )) sincronizarPeso(s.id);
+}
+export function registarPeso(clienteId, data, kg) {
+  transacao(() => { guardarPeso(clienteId, data, kg); aplicarPesoNovo(clienteId, data); });
+  gravarAgora();
+}
+
 // Cria exercícios e séries a partir da prescrição da semana (planeado copiado + realizado pré-preenchido).
 function gerarDoPlano(sessaoId, planoId, planoSessaoId, semana, { marcarFeitas = false } = {}) {
   const plano = obterPlano(planoId);
   const ps = plano?.sessoes.find((s) => s.id === planoSessaoId);
   if (!ps) return;
+  const peso = pesoDaSessao(sessaoId);
   ps.exercicios.forEach((pe, i) => {
     const sexId = inserir('sessao_exercicios', {
       sessao_id: sessaoId, exercicio_id: pe.exercicio_id, plano_exercicio_id: pe.id, ordem: i, estado: marcarFeitas ? 'feito' : 'pendente',
@@ -91,12 +150,16 @@ function gerarDoPlano(sessaoId, planoId, planoSessaoId, semana, { marcarFeitas =
       return;
     }
     // Sem carga no plano: começa na carga da última sessão (só no Modo Treino).
-    const ultimas = pr.carga_kg == null && !marcarFeitas ? cargasUltimaSessao(plano.cliente_id, pe.exercicio_id, sessaoId) : () => null;
+    // Peso corporal: a carga do plano (se houver) é a extra; sem ela, só repetições.
+    const ex = cargaDoExercicio(pe.exercicio_id);
+    const pc = ex.tipo_carga === 'peso_corporal' ? { ...instantaneo(peso, ex.pct, pr.carga_kg || null), peso_fixo: marcarFeitas ? 1 : 0 } : null;
+    const ultimas = pr.carga_kg == null && !marcarFeitas && !pc ? cargasUltimaSessao(plano.cliente_id, pe.exercicio_id, sessaoId) : () => null;
     for (let n = 1; n <= (pr.series || 1); n++)
       inserir('sessao_series', {
         sessao_exercicio_id: sexId, n, estado: est,
         plan_carga_kg: pr.carga_kg ?? null, plan_reps: pr.reps_min ?? null, plan_rpe: pr.rpe ?? null, plan_rir: pr.rir ?? null, plan_descanso_seg: pr.descanso_seg ?? null,
         carga_kg: pr.carga_kg ?? ultimas(n), reps: pr.reps_min ?? null, rpe: pr.rpe ?? null, rir: pr.rir ?? null,
+        ...pc,
       });
   });
 }
@@ -197,7 +260,7 @@ export function obterSessao(id) {
   );
   if (!s) return null;
   s.exercicios = todos(
-    `SELECT sx.*, e.nome, e.tipo_registo, e.unidade_ritmo, e.grupo_muscular, ea.nome AS substituido_nome,
+    `SELECT sx.*, e.nome, e.tipo_registo, e.tipo_carga, e.unidade_ritmo, e.grupo_muscular, ea.nome AS substituido_nome,
        pe.metodo, pe.notas AS notas_plano
      FROM sessao_exercicios sx JOIN exercicios e ON e.id = sx.exercicio_id
      LEFT JOIN exercicios ea ON ea.id = sx.substitui_exercicio_id
@@ -242,8 +305,11 @@ export function listarSessoesCliente(clienteId, q = '') {
 // ---------------------------------------------------------------- Referências: última sessão e melhor registo
 // Melhor 1RM estimado (Epley) com qualidade técnica 1 ou 2, no mesmo exercício (= mesma variante),
 // em sessões realizadas e nos testes de avaliação dessa variante.
+// Peso corporal: o 1RM usa a carga total e só entre séries com o peso guardado; "registos" tem todas
+// (também as antigas) para os recordes de repetições (ver recordePC).
 export function historicoExercicio(clienteId, exercicioId, excluirSessaoId = null) {
-  const ex = um('SELECT nome FROM exercicios WHERE id = ?', [exercicioId]);
+  const ex = um('SELECT nome, tipo_carga FROM exercicios WHERE id = ?', [exercicioId]);
+  const pc = ex?.tipo_carga === 'peso_corporal';
   const series = todos(
     `SELECT y.*, s.data, s.id AS sessao_id FROM sessao_series y
      JOIN sessao_exercicios x ON x.id = y.sessao_exercicio_id JOIN sessoes s ON s.id = x.sessao_id
@@ -255,18 +321,33 @@ export function historicoExercicio(clienteId, exercicioId, excluirSessaoId = nul
   const ultima = ultimaId ? { data: series[0].data, series: series.filter((x) => x.sessao_id === ultimaId) } : null;
 
   let melhor = null;
-  const considerar = (carga, reps, data, fonte) => {
-    const r = epley(carga, reps);
-    if (r && (!melhor || r.valor > melhor.valor)) melhor = { valor: r.valor, carga, reps, data, fonte };
+  const registos = [];
+  const considerar = (x, fonte) => {
+    // Só se comparam cargas da mesma natureza: totais com totais, externas com externas.
+    const r = ehPC(x) === pc ? epley(x.carga_kg, x.reps) : null;
+    if (pc && x.reps >= 1) registos.push({ extra: extraDe(x), reps: x.reps, valor: r?.valor ?? null });
+    if (r && (!melhor || r.valor > melhor.valor)) melhor = { valor: r.valor, carga: x.carga_kg, reps: x.reps, data: x.data, fonte, extra: pc ? extraDe(x) : undefined };
   };
-  for (const x of series) if (x.qualidade >= 1) considerar(x.carga_kg, x.reps, x.data, 'sessão');
+  for (const x of series) if (x.qualidade >= 1) considerar(x, 'sessão');
   const testes = todos(
-    `SELECT t.carga_kg, t.reps, a.data FROM avaliacao_testes t JOIN avaliacoes a ON a.id = t.avaliacao_id
-     WHERE a.cliente_id = ? AND t.variante = ? AND t.qualidade >= 1 AND t.carga_kg IS NOT NULL`,
+    `SELECT t.*, a.data FROM avaliacao_testes t JOIN avaliacoes a ON a.id = t.avaliacao_id
+     WHERE a.cliente_id = ? AND t.variante = ? AND t.qualidade >= 1`,
     [clienteId, ex?.nome]
   );
-  for (const t of testes) considerar(t.carga_kg, t.reps, t.data, 'avaliação');
-  return { ultima, melhor };
+  for (const t of testes) considerar(t, 'avaliação');
+  return { ultima, melhor, pc, registos };
+}
+// A série x é recorde face ao histórico? Devolve { tipo, valor, carga, reps, extra, … } ou null.
+export function recordeDaSerie(x, hist) {
+  if (!hist || !(x.qualidade >= 1) || x.aquecimento || !(x.reps >= 1)) return null;
+  if (ehPC(x) !== !!hist.pc) return null;
+  const r = epley(x.carga_kg, x.reps);
+  if (hist.pc) {
+    const extra = extraDe(x);
+    const rec = recordePC({ extra, reps: x.reps, valor: r?.valor ?? null }, hist.registos);
+    return rec && { ...rec, valor: r?.valor ?? null, carga: x.carga_kg, reps: x.reps, extra };
+  }
+  return r && hist.melhor && r.valor > hist.melhor.valor ? { tipo: 'rm', ...r, carga: x.carga_kg, reps: x.reps, anterior: hist.melhor.valor } : null;
 }
 
 // ---------------------------------------------------------------- Alterações (cada uma é gravada de imediato)
@@ -278,13 +359,14 @@ const tocarSerie = (id) => tocarExercicio(escalar('SELECT sessao_exercicio_id FR
 
 export function atualizarSerie(id, campos) {
   tocarSerie(id);
-  atualizar('sessao_series', id, campos);
+  atualizar('sessao_series', id, comTotal(id, campos));
   return gravado();
 }
 export function concluirSerie(id, campos) {
   tocarSerie(id);
   return gravado(transacao(() => {
-    atualizar('sessao_series', id, { ...campos, estado: 'feita', concluida_em: agoraLocal() });
+    const c = 'carga_extra_kg' in campos ? { ...campos, carga_extra_kg: campos.carga_extra_kg || null } : campos;
+    atualizar('sessao_series', id, { ...comTotal(id, c), estado: 'feita', concluida_em: agoraLocal(), peso_fixo: 1 });
     atualizarEstadoExercicio(escalar('SELECT sessao_exercicio_id FROM sessao_series WHERE id = ?', [id]));
   }));
 }
@@ -313,7 +395,7 @@ function atualizarEstadoExercicio(sexId) {
 
 // Carga da última sessão, por número de série (ou a da última série que houve).
 function cargasUltimaSessao(clienteId, exercicioId, sessaoId) {
-  const series = historicoExercicio(clienteId, exercicioId, sessaoId).ultima?.series || [];
+  const series = (historicoExercicio(clienteId, exercicioId, sessaoId).ultima?.series || []).filter((x) => !ehPC(x));
   return (n) => (series[n - 1] ?? series[series.length - 1])?.carga_kg ?? null;
 }
 // Carga inicial da série seguinte do mesmo exercício = a da série acabada de fazer (Modo Treino).
@@ -325,7 +407,7 @@ export function passarCargaSeguinte(id) {
     "SELECT id FROM sessao_series WHERE sessao_exercicio_id = ? AND n > ? AND estado = 'pendente' ORDER BY n LIMIT 1",
     [x.sessao_exercicio_id, x.n]
   );
-  if (seg) gravado(atualizar('sessao_series', seg, { carga_kg: x.carga_kg }));
+  if (seg) gravado(atualizar('sessao_series', seg, comTotal(seg, ehPC(x) ? { carga_extra_kg: x.carga_extra_kg } : { carga_kg: x.carga_kg })));
 }
 
 // Série extra: copia a última série (planeado e realizado).
@@ -335,13 +417,17 @@ export function adicionarSerie(sexId) {
   const n = (ult?.n || 0) + 1;
   // Se a última for de aquecimento, a carga vem da última série de trabalho (ou do plano).
   const ref = ult?.aquecimento
-    ? um('SELECT carga_kg FROM sessao_series WHERE sessao_exercicio_id = ? AND aquecimento = 0 ORDER BY n DESC LIMIT 1', [sexId]) ?? { carga_kg: ult.plan_carga_kg }
+    ? um('SELECT carga_kg, carga_extra_kg FROM sessao_series WHERE sessao_exercicio_id = ? AND aquecimento = 0 ORDER BY n DESC LIMIT 1', [sexId]) ?? { carga_kg: ult.plan_carga_kg, carga_extra_kg: ult.plan_carga_kg }
     : ult;
+  // Peso corporal: mesma carga extra, com o peso do cliente na data da sessão.
+  const sx = um('SELECT sessao_id, exercicio_id FROM sessao_exercicios WHERE id = ?', [sexId]);
+  const ex = cargaDoExercicio(sx.exercicio_id);
+  const pc = ex.tipo_carga === 'peso_corporal' && (!ult || ehPC(ult)) ? instantaneo(pesoDaSessao(sx.sessao_id), ex.pct, ref?.carga_extra_kg || null) : null;
   return gravado(transacao(() => {
     const id = inserir('sessao_series', {
       sessao_exercicio_id: sexId, n,
       carga_kg: ref?.carga_kg ?? null, reps: ult?.reps ?? null, rpe: ult?.rpe ?? null, rir: ult?.rir ?? null,
-      plan_descanso_seg: ult?.plan_descanso_seg ?? null, duracao_seg: ult?.duracao_seg ?? null,
+      plan_descanso_seg: ult?.plan_descanso_seg ?? null, duracao_seg: ult?.duracao_seg ?? null, ...pc,
     });
     atualizarEstadoExercicio(sexId);
     return id;
@@ -409,24 +495,34 @@ export function adicionarExercicioSessao(sessaoId, exercicioId) {
   const s = um('SELECT cliente_id FROM sessoes WHERE id = ?', [sessaoId]);
   const { ultima } = historicoExercicio(s.cliente_id, exercicioId, sessaoId);
   const ref = ultima?.series.reduce((m, x) => (!m || (x.carga_kg || 0) > (m.carga_kg || 0) ? x : m), null);
+  const ex = cargaDoExercicio(exercicioId);
+  const pc = ex.tipo_carga === 'peso_corporal' ? instantaneo(pesoDaSessao(sessaoId), ex.pct, null) : null;
   const ordem = (escalar('SELECT MAX(ordem) FROM sessao_exercicios WHERE sessao_id = ?', [sessaoId]) ?? -1) + 1;
   return gravado(transacao(() => {
     const sexId = inserir('sessao_exercicios', { sessao_id: sessaoId, exercicio_id: exercicioId, ordem });
-    inserir('sessao_series', { sessao_exercicio_id: sexId, n: 1, carga_kg: ref?.carga_kg ?? null, reps: ref?.reps ?? null, rpe: ref?.rpe ?? null, duracao_seg: ref?.duracao_seg ?? null });
+    inserir('sessao_series', { sessao_exercicio_id: sexId, n: 1, carga_kg: ref && !ehPC(ref) ? ref.carga_kg : null, reps: ref?.reps ?? null, rpe: ref?.rpe ?? null, duracao_seg: ref?.duracao_seg ?? null, ...pc });
     return sexId;
   }));
 }
 // Substituição: guarda o exercício original; mantém as séries (reps/RPE). A carga das pendentes passa a
-// ser a da última sessão do novo exercício (ou vazia, se nunca o fez).
+// ser a da última sessão do novo exercício (ou vazia, se nunca o fez). Se o novo for de peso corporal, ficam
+// só com as repetições. Numa sessão já terminada é uma correção: aplica-se também às séries feitas.
 export function substituirExercicio(sexId, novoExercicioId) {
   tocarExercicio(sexId);
   const sx = um('SELECT * FROM sessao_exercicios WHERE id = ?', [sexId]);
   return gravado(transacao(() => {
     atualizar('sessao_exercicios', sexId, { exercicio_id: novoExercicioId, substitui_exercicio_id: sx.substitui_exercicio_id ?? sx.exercicio_id });
-    const cliente = escalar('SELECT cliente_id FROM sessoes WHERE id = ?', [sx.sessao_id]);
-    const ultimas = cargasUltimaSessao(cliente, novoExercicioId, sx.sessao_id);
-    for (const y of todos("SELECT id, n FROM sessao_series WHERE sessao_exercicio_id = ? AND estado = 'pendente'", [sexId]))
-      atualizar('sessao_series', y.id, { carga_kg: ultimas(y.n) });
+    const s = um('SELECT cliente_id, estado FROM sessoes WHERE id = ?', [sx.sessao_id]);
+    const ultimas = cargasUltimaSessao(s.cliente_id, novoExercicioId, sx.sessao_id);
+    const ex = cargaDoExercicio(novoExercicioId);
+    const pc = ex.tipo_carga === 'peso_corporal';
+    const peso = pc ? pesoDaSessao(sx.sessao_id) : null;
+    for (const y of todos('SELECT * FROM sessao_series WHERE sessao_exercicio_id = ?', [sexId])) {
+      const pendente = y.estado === 'pendente';
+      if (pendente) atualizar('sessao_series', y.id, { plan_carga_kg: null, ...(pc ? { ...instantaneo(peso, ex.pct, null), peso_fixo: 0 } : { ...SEM_PC, carga_kg: ultimas(y.n) }) });
+      else if (s.estado !== 'em_curso' && pc) atualizar('sessao_series', y.id, instantaneo(peso, ex.pct, ehPC(y) ? y.carga_extra_kg : null));
+      else if (s.estado !== 'em_curso' && ehPC(y)) atualizar('sessao_series', y.id, { ...SEM_PC, carga_kg: null });
+    }
   }));
 }
 // Mover sem partir superséries: dentro do grupo troca de lugar; na fronteira move o grupo inteiro.
@@ -473,23 +569,24 @@ export const ligarAvaliacao = (sessaoId, avaliacaoId) => atualizarSessao(sessaoI
 
 // ---------------------------------------------------------------- Resumo e fim
 export function resumoSessao(s) {
-  let feitas = 0, total = 0, volume = 0, rpeSoma = 0, rpeN = 0;
+  let feitas = 0, total = 0, volume = 0, rpeSoma = 0, rpeN = 0, semPeso = 0;
   const prs = [];
   for (const e of s.exercicios) {
-    const { melhor } = e.tipo_registo === 'resistencia' ? { melhor: null } : historicoExercicio(s.cliente_id, e.exercicio_id, s.id);
-    let melhorAqui = null;
+    const hist = e.tipo_registo === 'resistencia' ? null : historicoExercicio(s.cliente_id, e.exercicio_id, s.id);
+    const recordes = [];
     for (const x of e.series) {
       total++;
       if (x.estado !== 'feita') continue;
       feitas++;
       // Aquecimento: conta como série feita, mas não entra em volume, RPE médio nem recordes.
       if (x.aquecimento) continue;
-      if (x.carga_kg && x.reps && x.qualidade >= 1) volume += x.carga_kg * x.reps;
+      if (x.carga_kg > 0 && x.reps && x.qualidade >= 1) volume += x.carga_kg * x.reps;
+      if (ehPC(x) && x.peso_corporal_kg == null) semPeso++;
       if (x.rpe) { rpeSoma += x.rpe; rpeN++; }
-      const r = x.qualidade >= 1 ? epley(x.carga_kg, x.reps) : null;
-      if (r && melhor && r.valor > melhor.valor && (!melhorAqui || r.valor > melhorAqui.valor)) melhorAqui = { ...r, carga: x.carga_kg, reps: x.reps };
+      const r = recordeDaSerie(x, hist);
+      if (r) recordes.push(r);
     }
-    if (melhorAqui) prs.push({ exercicio: e.nome, ...melhorAqui, anterior: melhor.valor });
+    if (recordes.length) prs.push({ exercicio: e.nome, ...melhorRecorde(recordes) });
   }
   const notas = [
     s.notas && { onde: 'Sessão', texto: s.notas },
@@ -498,7 +595,7 @@ export function resumoSessao(s) {
       ...e.series.filter((x) => x.notas || x.dor).map((x) => ({ onde: `${e.nome} · série ${x.n}`, texto: [x.dor ? `Dor${x.dor_local ? ` (${x.dor_local})` : ''}` : '', x.notas].filter(Boolean).join(' — ') })),
     ]),
   ].filter(Boolean);
-  return { duracao: decorridoSeg(s), feitas, total, volume: Math.round(volume), prs, rpeMedio: rpeN ? Math.round((rpeSoma / rpeN) * 10) / 10 : null, notas };
+  return { duracao: decorridoSeg(s), feitas, total, semPeso, volume: Math.round(volume), prs, rpeMedio: rpeN ? Math.round((rpeSoma / rpeN) * 10) / 10 : null, notas };
 }
 
 // Séries que ficaram por fazer contam como saltadas (feitas vs planeadas fica correto). Devolve os ids.
@@ -620,7 +717,7 @@ export function cancelarTreinoEmCurso(id) {
 // Séries realizadas de um exercício do plano numa semana (usado pela progressão sugerida).
 export function realizadoPlanoExercicio(peId, semana) {
   return todos(
-    `SELECT y.carga_kg, y.reps, y.rpe, y.qualidade FROM sessao_series y
+    `SELECT ${CARGA_PLANO} AS carga_kg, y.reps, y.rpe, y.qualidade FROM sessao_series y
      JOIN sessao_exercicios x ON x.id = y.sessao_exercicio_id JOIN sessoes s ON s.id = x.sessao_id
      WHERE x.plano_exercicio_id = ? AND s.semana = ? AND s.estado = 'realizada' AND y.estado = 'feita' AND y.aquecimento = 0
        AND x.substitui_exercicio_id IS NULL`,

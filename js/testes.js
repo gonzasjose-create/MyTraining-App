@@ -11,6 +11,9 @@ import { destaques, contraste } from './cores.js';
 import { grelhaValores } from './views/roleta.js';
 import { escolherEquivalente, arredondarUnidades } from './equivalentes.js';
 import { comparacaoSemanas } from './visao-cliente.js';
+import { pontosComparaveis } from './analise.js';
+import { validarSerie } from './validar-serie.js';
+import { cargaTotal, comSinal, textoTotal, textoPeso, recordePC, instantaneo, extraDe, prValor, prGanho } from './peso-corporal.js';
 import { normalizarGrupos, ligarSeguinte, desligarSeguinte, rotulosGrupos, rotulo, moverComGrupos, seguinteNoGrupo, descansoGrupo } from './superseries.js';
 
 const resultados = [];
@@ -89,11 +92,36 @@ testar('Destaque: marca quase preta dá uma cor viva', () => { const n = parseIn
 const G = (o) => grelhaValores({ min: 0, max: 300, passo: 2.5, ...o });
 testar('Roleta: 0–300 com passo 2,5 → 121 valores', () => igual([G({}).total, G({}).valor(16), G({}).valor(120)], [121, 40, 300]));
 testar('Roleta: passo 1,25 dá 21,25 exato', () => igual(G({ passo: 1.25 }).valor(17), 21.25));
-testar('Roleta: 47,5 com passo 5 fica entre 45 e 50', () => { const g = G({ passo: 5, extra: 47.5 }); const i = g.indice(47.5); return igual([g.valor(i - 1), g.valor(i), g.valor(i + 1), g.total], [45, 47.5, 50, 62]); });
-testar('Roleta: valor na grelha não cria item extra', () => igual(G({ passo: 0.5, extra: 47.5 }).total, 601));
-testar('Roleta: valor acima do máximo continua visível no fim', () => { const g = G({ extra: 320 }); return igual([g.valor(g.total - 1), g.indice(320)], [320, 121]); });
+const volta = (g, v) => { const i = g.indice(v); return [g.valor(i - 1), g.valor(i), g.valor(i + 1)]; };
+testar('Roleta: por defeito anda de 0,5 em 0,5', () => igual([DEFINICOES_PADRAO.modo_treino.passo_roleta_kg, ...volta(G({ passo: 0.5, ancora: 47.5 }), 47.5)], [0.5, 47, 47.5, 48]));
+testar('Roleta: 72,3 fica exato e os passos contam a partir dele', () => igual(volta(G({ passo: 0.5, ancora: 72.3 }), 72.3), [71.8, 72.3, 72.8]));
+testar('Roleta: 1,25 fica exato e continua a haver 0 (sem carga)', () => { const g = G({ passo: 0.5, ancora: 1.25 }); return igual([g.valor(0), g.valor(1), ...volta(g, 1.25)], [0, 0.25, 0.75, 1.25, 1.75]); });
+testar('Roleta: assistência fora da grelha mantém o 0', () => { const g = grelhaValores({ min: -70, max: 200, passo: 0.5, ancora: -12.3 }); return igual([...volta(g, -12.3), g.valor(g.indice(0))], [-12.8, -12.3, -11.8, 0]); });
+testar('Roleta: valor na grelha não cria item extra', () => igual(G({ passo: 0.5, ancora: 47.5 }).total, 601));
+testar('Roleta: valor acima do máximo continua visível no fim', () => { const g = G({ ancora: 320 }); return igual([g.valor(g.total - 1), g.indice(320), g.valor(g.total - 2) <= 300], [320, g.total - 1, true]); });
 testar('Roleta: máximo fora do passo não é ultrapassado', () => { const g = grelhaValores({ min: 0, max: 12, passo: 5 }); return igual([g.total, g.valor(2)], [3, 10]); });
-testar('Roleta: índice e valor são inversos em todos os passos', () => [0.5, 1, 1.25, 2.5, 5].every((passo) => { const g = G({ passo, extra: 33.3 }); return Array.from({ length: g.total }, (_, i) => i).every((i) => g.indice(g.valor(i)) === i); }) || 'falhou');
+testar('Roleta: índice e valor são inversos em todos os passos', () => [0.5, 1, 1.25, 2.5, 5].every((passo) => { const g = G({ passo, ancora: 33.3 }); return Array.from({ length: g.total }, (_, i) => i).every((i) => g.indice(g.valor(i)) === i); }) || 'falhou');
+
+// ---- Peso corporal
+testar('PC: 72,3 + 10 = 82,3 kg (com texto)', () => igual([cargaTotal(72.3, 100, 10), textoTotal(72.3, 100, 10)], [82.3, '72,3 kg + 10 kg = 82,3 kg']));
+testar('PC: assistência de 20 kg → 52,3 kg', () => igual([cargaTotal(72.3, 100, -20), textoTotal(72.3, 100, -20)], [52.3, '72,3 kg − 20 kg = 52,3 kg']));
+testar('PC: flexões a 65% de 72,3 kg = 47 kg', () => igual([cargaTotal(72.3, 65, null), textoPeso(72.3, 65)], [47, '65% de 72,3 kg = 47 kg']));
+testar('PC: sem peso registado não há total', () => igual([cargaTotal(null, 100, 10), instantaneo(null, 65, null).carga_kg], [null, null]));
+testar('PC: sinais +10 / −2,5 / 0', () => igual([comSinal(10), comSinal(-2.5), comSinal(0)], ['+10', '−2,5', '0']));
+testar('PC: série antiga com carga conta-a como extra', () => igual([extraDe({ carga_kg: 5 }), extraDe({ peso_corporal_pct: 100, carga_kg: 77, carga_extra_kg: 5 })], [5, 5]));
+const H = [{ extra: 0, reps: 8, valor: 91.6 }];
+testar('Recorde PC: ganhar peso com as mesmas reps NÃO é recorde', () => igual(recordePC({ extra: 0, reps: 8, valor: 95 }, H), null));
+testar('Recorde PC: mais uma rep é recorde, mesmo tendo emagrecido', () => igual(recordePC({ extra: 0, reps: 9, valor: 88 }, H), { tipo: 'reps', repsAnterior: 8 }));
+testar('Recorde PC: +10 kg com 1RM maior é recorde de 1RM', () => igual(recordePC({ extra: 10, reps: 6, valor: 98.8 }, H), { tipo: 'rm', anterior: 91.6 }));
+testar('Recorde PC: +5 kg com 1RM menor não é recorde', () => igual(recordePC({ extra: 5, reps: 1, valor: 77 }, H), null));
+testar('Recorde PC: mais reps com assistência não bate as feitas sem ajuda', () => igual(recordePC({ extra: -20, reps: 8, valor: 66 }, H), null));
+testar('Recorde PC: primeiro registo não é recorde', () => igual(recordePC({ extra: 0, reps: 8, valor: 90 }, []), null));
+testar('Recorde PC: textos', () => igual([prValor({ tipo: 'reps', reps: 9, repsAnterior: 8, extra: 0 }), prGanho({ tipo: 'reps', reps: 9, repsAnterior: 8 }), prValor({ tipo: 'rm', valor: 98.8, extra: 10 })], ['9 repetições', '+1 rep', '98,8 kg']));
+testar('PC: emagrecer com as mesmas reps não é perda de força', () => { const p = pontosComparaveis({ pc: true, pontos: [{ carga: 80, extra: 0, reps: 8, valor: 101.3 }, { carga: 75, extra: 0, reps: 8, valor: 95 }] }); return igual(p[0].valor, p[1].valor); });
+const S = { reps: 8, rpe: 8, rir: null, qualidade: 2, dor: 0 };
+testar('PC: assistência maior do que o peso é recusada', () => igual(validarSerie({ ...S, carga_extra_kg: -70, base: 61 }, false).ok, false));
+testar('PC: grava a carga extra e nunca uma carga externa', () => { const c = validarSerie({ ...S, carga_extra_kg: -20, base: 61 }, false).campos; return igual([c.carga_extra_kg, 'carga_kg' in c], [-20, false]); });
+testar('Comparação: semana antiga sem kg de peso corporal → compara só a carga externa', () => igual(comparacaoSemanas({ sessoes: 2, volume: 3000, volumeExterno: 1000 }, { sessoes: 2, volume: 1000, volumeExterno: 1000, pcReps: 40 })[1], 'Volume semelhante ao da semana anterior.'));
 
 // ---- FC
 testar('Tanaka 42 anos = 179 bpm', () => igual(tanaka(42), 179));

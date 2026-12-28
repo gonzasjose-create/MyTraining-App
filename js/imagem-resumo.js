@@ -2,6 +2,7 @@
 // dispositivo (sem bibliotecas nem servidores). Usa só dados "visíveis ao cliente" (visao-cliente.js).
 import { def } from './repo.js';
 import { num } from './util.js';
+import { prValor, prGanho } from './peso-corporal.js';
 import { ESCALAS_CHECKIN } from './catalogos.js';
 
 const L = 1080, A = 1920, M = 72;
@@ -127,7 +128,7 @@ export async function imagemSemana(c, r) {
   if (r.rpeMedio != null) lista.push([num(r.rpeMedio), 'RPE médio']);
   else if (r.cargaMedia) lista.push([vol(r.cargaMedia), 'por sessão']);
   let y = grelhaKpis(ctx, 400, lista.slice(0, 6), marca.cor_principal, 150);
-  if (r.pcReps && !r.pcIncluido) y = texto(ctx, `+ ${r.pcReps} repetições com peso corporal`, M, y + 20, { tam: 30, cor: '#5F6B7A' }) - 10;
+  if (r.pcReps) y = texto(ctx, `+ ${r.pcReps} repetições com peso corporal`, M, y + 20, { tam: 30, cor: '#5F6B7A' }) - 10;
 
   // Equivalente (o primeiro): cartão na cor da marca com ícone grande.
   const eq = r.equivalentes?.[0];
@@ -162,7 +163,7 @@ export async function imagemSemana(c, r) {
   }
   if (r.prs.length && cabe(y + 30, 110)) {
     y = seccao(ctx, y + 40, '🏆 Recordes da semana');
-    for (const p of r.prs.slice(0, 3)) if (cabe(y, 50)) y = texto(ctx, `${p.nome}: ${num(p.valor)} kg (+${num(p.valor - p.anterior)} kg)`, M, y + 6, { tam: 32, max: 1 });
+    for (const p of r.prs.slice(0, 3)) if (cabe(y, 50)) y = texto(ctx, `${p.nome}: ${prValor(p)} (${prGanho(p)})`, M, y + 6, { tam: 32, max: 1 });
   } else if (r.melhor && cabe(y + 30, 110)) {
     y = seccao(ctx, y + 40, '⭐ Exercício da semana');
     y = texto(ctx, `${r.melhor.nome} — ${r.melhor.texto}`, M, y + 6, { tam: 32, max: 2 });
@@ -203,7 +204,7 @@ export async function imagemRelatorio(c, r) {
   }
   if (r.prs.length) {
     y = seccao(ctx, y + 30, '🏆 Recordes');
-    for (const p of r.prs.slice(0, 3)) y = texto(ctx, `${p.nome}: ${num(p.valor)} kg (1RM est.)`, M, y + 6, { tam: 32 });
+    for (const p of r.prs.slice(0, 3)) y = texto(ctx, `${p.nome}: ${prValor(p)}${p.tipo === 'rm' ? ' (1RM est.)' : ''}`, M, y + 6, { tam: 32 });
   }
   if (r.metas.length) { y = seccao(ctx, y + 30, '🎯 Metas'); y = metas(ctx, y + 10, r.metas, marca.cor_secundaria, 2); }
   texto(ctx, `🔥 ${r.streak} semana(s) seguida(s)`, M, Math.max(y + 50, A - 150), { tam: 40, peso: 800, cor: marca.cor_principal });

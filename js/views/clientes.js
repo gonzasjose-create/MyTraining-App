@@ -35,7 +35,7 @@ export function vistaClientes(el, { inativos }) {
       : vazio(
           'Ainda não tens clientes.',
           html`<a class="btn" href="#/clientes/novo">+ Criar o primeiro cliente</a>
-            <button class="btn btn-sec" id="exemplo">Carregar 3 clientes de exemplo</button>`
+            <button class="btn btn-sec" id="exemplo">Carregar 4 clientes de exemplo</button>`
         )}
   `;
 

@@ -12,33 +12,31 @@ const MARGEM = 12;        // itens a mais, acima e abaixo da zona visível
 const arred = (v) => Math.round(v * 1000) / 1000;
 
 // ---------------------------------------------------------------- Valores (funções puras, testadas)
-// Grelha min, min+passo, … ≤ max, mais um valor "extra" fora da grelha (ex.: 47,5 com passo de 5).
-export function grelhaValores({ min, max, passo, extra = null }) {
-  const n = Math.floor((max - min) / passo + 1e-9) + 1;
-  const daGrelha = (i) => arred(min + i * passo);
-  const naGrelha = (v) => v >= min && v <= daGrelha(n - 1) && Math.abs((v - min) / passo - Math.round((v - min) / passo)) < 1e-6;
-  const temExtra = extra != null && !naGrelha(extra);
-  // Posição do extra = quantos valores da grelha são menores do que ele.
-  const pos = temExtra ? Math.min(n, Math.max(0, Math.ceil((extra - min) / passo - 1e-9))) : -1;
-  const total = n + (temExtra ? 1 : 0);
+// Valores de passo em passo entre min e max, contados a partir da âncora: 72,3 dá … 71,8 · 72,3 · 72,8 …
+// (nunca se arredonda o valor de partida). O mínimo e o zero existem sempre, para se poder voltar a "sem carga".
+export function grelhaValores({ min, max, passo, ancora = null }) {
+  const a = ancora ?? min;
+  const conjunto = new Set([min, arred(a)]);
+  if (min < 0 && max > 0) conjunto.add(0);
+  const de = Math.ceil((min - a) / passo - 1e-9), ate = Math.floor((max - a) / passo + 1e-9);
+  for (let k = de; k <= ate; k++) conjunto.add(arred(a + k * passo));
+  const valores = [...conjunto].sort((x, y) => x - y);
   return {
-    total,
-    valor: (i) => (temExtra && i === pos ? arred(extra) : daGrelha(temExtra && i > pos ? i - 1 : i)),
-    indice(v) {
-      if (temExtra && Math.abs(v - extra) < 1e-6) return pos;
-      const g = Math.min(n - 1, Math.max(0, Math.round((v - min) / passo)));
-      return temExtra && g >= pos ? g + 1 : g;
-    },
+    total: valores.length,
+    valor: (i) => valores[i],
+    indice: (v) => valores.reduce((m, x, i) => (Math.abs(x - v) < Math.abs(valores[m] - v) ? i : m), 0), // o mais próximo
   };
 }
 
 // ---------------------------------------------------------------- Componente
-// Devolve { valor, definir(v), passo(p), fixar(), elemento }.
+// Devolve { valor, definir(v), fixar(), elemento }.
+// vazio: valor quando não há nenhum (ou se apaga o que está escrito). formatar(v): texto de cada valor.
+// sinal: mostra um botão ± ao escrever (o teclado decimal do iPhone não tem "−").
 // fixar(): assume já o valor que está ao centro (ex.: tocar em "Série concluída" com a roleta a rolar).
-export function criarRoleta(alvo, { valor = null, min = 0, max = 300, passo = 2.5, rotulo = 'Valor', unidade = '', textoZero = '', vibrar = false, casas = 2, onMudar = () => {} } = {}) {
+export function criarRoleta(alvo, { valor = null, min = 0, max = 300, passo = 0.5, rotulo = 'Valor', unidade = '', textoZero = '', vibrar = false, casas = 2, vazio = min, formatar = null, sinal = false, onMudar = () => {} } = {}) {
   let atual = valor;                      // último valor assumido (null = sem valor)
-  let g = grelhaValores({ min, max, passo, extra: valor });
-  let central = g.indice(valor ?? min);
+  let g = grelhaValores({ min, max, passo, ancora: valor });
+  let central = g.indice(valor ?? vazio);
   let tocando = false, porUtilizador = false, espera = null, roda = 0;
   const itens = new Map();                // índice → elemento
   const reduzido = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -47,7 +45,8 @@ export function criarRoleta(alvo, { valor = null, min = 0, max = 300, passo = 2.
   alvo.innerHTML = `<div class="roleta-faixa" aria-hidden="true"></div>
     <div class="roleta-janela" role="spinbutton" tabindex="0"><div class="roleta-calha"></div></div>
     <span class="roleta-unidade" aria-hidden="true"></span>
-    <input class="roleta-teclado" inputmode="decimal" autocomplete="off" enterkeyhint="done" hidden>`;
+    <input class="roleta-teclado" inputmode="decimal" autocomplete="off" enterkeyhint="done" hidden>
+    ${sinal ? '<button type="button" class="roleta-sinal" aria-label="Trocar entre carga extra e assistência">±</button>' : ''}`;
   const janela = alvo.querySelector('.roleta-janela');
   const calha = alvo.querySelector('.roleta-calha');
   const teclado = alvo.querySelector('.roleta-teclado');
@@ -55,7 +54,7 @@ export function criarRoleta(alvo, { valor = null, min = 0, max = 300, passo = 2.
   janela.setAttribute('aria-label', rotulo);
   teclado.setAttribute('aria-label', `${rotulo}: escrever valor exato`);
 
-  const texto = (v) => (v === 0 && textoZero ? textoZero : num(v, casas));
+  const texto = (v) => (v === 0 && textoZero ? textoZero : formatar ? formatar(v) : num(v, casas));
   const indiceVisivel = () => Math.min(g.total - 1, Math.max(0, Math.round(janela.scrollTop / ALTURA)));
 
   function desenhar() {
@@ -80,15 +79,15 @@ export function criarRoleta(alvo, { valor = null, min = 0, max = 300, passo = 2.
     janela.setAttribute('aria-valuemin', min);
     janela.setAttribute('aria-valuemax', Math.max(max, v ?? 0));
     janela.setAttribute('aria-valuenow', v ?? 0);
-    janela.setAttribute('aria-valuetext', v ? `${num(v, casas)} ${unidade}` : textoZero || `0 ${unidade}`);
+    janela.setAttribute('aria-valuetext', v ? `${texto(v)} ${unidade}` : textoZero || `0 ${unidade}`);
   }
-  // Reconstrói a grelha à volta de um valor (mudou o passo ou foi escrito um valor exato).
+  // Reconstrói a grelha a partir de um valor (o inicial ou um escrito à mão).
   function reconstruir(v) {
-    g = grelhaValores({ min, max, passo, extra: v });
+    g = grelhaValores({ min, max, passo, ancora: v });
     for (const el of itens.values()) el.remove();
     itens.clear();
     calha.style.height = `${(g.total + VISIVEIS - 1) * ALTURA}px`;
-    central = g.indice(v ?? min);
+    central = g.indice(v ?? vazio);
     janela.scrollTop = central * ALTURA;
     desenhar();
     aria(v);
@@ -108,7 +107,7 @@ export function criarRoleta(alvo, { valor = null, min = 0, max = 300, passo = 2.
     porUtilizador = false;
     const v = g.valor(indiceVisivel());
     aria(v);
-    if (v === (atual ?? min)) return;
+    if (v === (atual ?? vazio)) return;
     atual = v;
     onMudar(v);
   }
@@ -168,13 +167,13 @@ export function criarRoleta(alvo, { valor = null, min = 0, max = 300, passo = 2.
   }
   function fecharTeclado(guardar) {
     if (teclado.hidden) return;
-    const v = teclado.value.trim() === '' ? min : lerNum(teclado.value);
+    const v = teclado.value.trim() === '' ? vazio : lerNum(teclado.value);
     teclado.hidden = true;
     alvo.classList.remove('a-escrever', 'invalida');
     if (!guardar) return;
     if (v == null || isNaN(v) || v < min || v > max) return void aviso(`Valor entre ${num(min, casas)} e ${num(max, casas)} ${unidade}.`, 'erro');
     const novo = Math.round(v * 100) / 100;
-    if (novo === (atual ?? min)) return;
+    if (novo === (atual ?? vazio)) return;
     atual = novo;
     reconstruir(novo);
     onMudar(novo);
@@ -187,6 +186,16 @@ export function criarRoleta(alvo, { valor = null, min = 0, max = 300, passo = 2.
     if (ev.key === 'Enter' || ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); fecharTeclado(ev.key === 'Enter'); janela.focus({ preventScroll: true }); }
   });
   teclado.addEventListener('blur', () => fecharTeclado(true));
+  const btSinal = alvo.querySelector('.roleta-sinal');
+  if (btSinal) {
+    for (const ev of ['pointerdown', 'mousedown']) btSinal.addEventListener(ev, (e) => e.preventDefault()); // o teclado não se fecha
+    btSinal.addEventListener('click', () => {
+      const t = teclado.value.trim().replace('−', '-');
+      teclado.value = t.startsWith('-') ? t.slice(1) : `-${t}`;
+      teclado.dispatchEvent(new Event('input', { bubbles: true }));
+      teclado.focus();
+    });
+  }
 
   reconstruir(valor);
 
@@ -194,7 +203,6 @@ export function criarRoleta(alvo, { valor = null, min = 0, max = 300, passo = 2.
     elemento: alvo,
     get valor() { return atual; },
     definir(v) { clearTimeout(espera); porUtilizador = false; atual = v; reconstruir(v); },
-    passo(p) { terminar(true); passo = p; reconstruir(atual); },
     fixar() { fecharTeclado(true); terminar(true); return atual; },
   };
 }

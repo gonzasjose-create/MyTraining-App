@@ -6,6 +6,7 @@ import { CATEGORIAS_EXERCICIO, FAMILIAS_GRUPO, familiaDe } from '../catalogos.js
 import { html, raw, Validador, mostrarErros, lerForm, aviso, normalizar } from '../util.js';
 import { cabecalho, etiqueta, dialogo, confirmar, campo, vazio } from './ui.js';
 import { dialogoNovoPlano } from './planos.js';
+import { dialogoReverPC } from './peso.js';
 
 export function vistaTreino(el, { tab = 'exercicios' }) {
   el.innerHTML = html`
@@ -50,7 +51,7 @@ function exercicios(sec, recarregar) {
           (e) => html`<li data-texto="${normalizar(`${e.nome} ${e.grupo_muscular || ''} ${e.padrao_nome || ''} ${e.categoria || ''}`)}" data-padrao="${e.padrao_id ?? ''}" data-familia="${f}" data-ativo="${e.ativo}" ${e.ativo ? '' : raw('hidden')}>
             <button class="item item-botao item-compacto" data-id="${e.id}">
               <div class="item-principal"><strong>${e.nome}</strong>
-                ${e.tipo_registo === 'resistencia' ? etiqueta('duração/zona', 'tag-resist') : ''}${e.ativo ? '' : etiqueta('Inativo', 'tag-aviso')}
+                ${e.tipo_registo === 'resistencia' ? etiqueta('duração/zona', 'tag-resist') : ''}${e.tipo_carga === 'peso_corporal' ? etiqueta('peso corporal') : ''}${e.ativo ? '' : etiqueta('Inativo', 'tag-aviso')}
                 <small class="item-linha2">${[e.grupo_muscular, e.padrao_nome, e.n_alternativas ? `${e.n_alternativas} alternativa(s)` : ''].filter(Boolean).join(' · ')}</small></div>
               <span class="item-sec" aria-hidden="true">›</span>
             </button>
@@ -58,7 +59,8 @@ function exercicios(sec, recarregar) {
         )}</ul></section>`)}
       <p class="ajuda centro" id="sem-resultados" hidden>Nenhum exercício encontrado.</p>
     </div>
-    <p class="ajuda centro">${lista.length} exercícios na biblioteca.</p>`;
+    <p class="ajuda centro">${lista.length} exercícios na biblioteca.</p>
+    <button type="button" class="btn btn-sec btn-largo" id="rever-pc">Exercícios de peso corporal (${lista.filter((e) => e.tipo_carga === 'peso_corporal').length}): rever lista</button>`;
 
   const filtrar = () => {
     const q = normalizar(sec.querySelector('#q').value.trim());
@@ -84,6 +86,7 @@ function exercicios(sec, recarregar) {
     sec.querySelectorAll('.chips [data-familia]').forEach((x) => x.classList.toggle('ativo', x === b));
     filtrar();
   }));
+  sec.querySelector('#rever-pc').onclick = () => dialogoReverPC(recarregar);
   sec.querySelector('#novo').onclick = () => dialogoExercicio(null, recarregar);
   sec.querySelectorAll('[data-id]').forEach((b) => (b.onclick = () => dialogoExercicio(+b.dataset.id, recarregar)));
 }
@@ -110,7 +113,8 @@ export function dialogoExercicio(id, depois) {
       <div class="grelha-2">
         ${campo('tipo_registo', 'Como se prescreve', { tipo: 'select', valor: e?.tipo_registo || 'forca', opcoes: [['forca', 'Séries · reps · carga'], ['resistencia', 'Duração · zona · ritmo']] })}
         <div id="w-ritmo">${campo('unidade_ritmo', 'Ritmo em', { tipo: 'select', valor: e?.unidade_ritmo ?? '', opcoes: [['', 'Sem ritmo'], ['km', 'min/km'], ['500m', 'min/500 m']] })}</div>
-        <div id="w-pc">${campo('peso_corporal_pct', 'Peso corporal (% do peso do cliente)', { tipo: 'number', valor: e?.peso_corporal_pct ?? '', attrs: 'inputmode="numeric" placeholder="ex.: 100"', ajuda: 'Só para exercícios com o próprio peso (pull-up ≈ 100, flexões ≈ 65). Usado no volume se ativares essa opção nas Definições.' })}</div>
+        <div id="w-tc">${campo('tipo_carga', 'Carga', { tipo: 'select', valor: e?.tipo_carga ?? 'externa', opcoes: [['externa', 'Externa (barra, halteres, máquina)'], ['peso_corporal', 'Peso corporal']], ajuda: 'Peso corporal: no treino registas só as repetições; a carga extra ou a assistência abre à mão.' })}</div>
+        <div id="w-pc">${campo('peso_corporal_pct', '% do peso do cliente', { tipo: 'number', valor: e?.peso_corporal_pct ?? 100, attrs: 'inputmode="numeric"', ajuda: 'Pull-up ≈ 100, flexões ≈ 65. Mudar só afeta séries novas.' })}</div>
       </div>
       ${campo('notas_tecnicas', 'Notas técnicas', { tipo: 'textarea', valor: e?.notas_tecnicas })}
       <div class="campo"><label>Alternativas <small>(sugeridas quando este exercício está contraindicado)</small></label>
@@ -130,7 +134,8 @@ export function dialogoExercicio(id, depois) {
         const nome = v.texto('nome', f.nome, { obrigatorio: true, max: 80, nome: 'Nome' });
         if (nome && escalar('SELECT COUNT(*) FROM exercicios WHERE nome = ? COLLATE NOCASE AND id <> ?', [nome, id ?? 0]))
           v.erro('nome', 'Já existe um exercício com este nome.');
-        const pcPct = f.tipo_registo === 'forca' ? v.numero('peso_corporal_pct', f.peso_corporal_pct, { min: 5, max: 150, nome: 'Peso corporal', unidade: '%' }) : null;
+        const pc = f.tipo_registo === 'forca' && f.tipo_carga === 'peso_corporal';
+        const pcPct = pc ? v.numero('peso_corporal_pct', f.peso_corporal_pct, { min: 5, max: 150, obrigatorio: true, nome: 'Peso corporal', unidade: '%' }) : e?.peso_corporal_pct ?? null;
         let padrao_id = f.padrao_id ? +f.padrao_id || null : null;
         if (f.padrao_id === 'novo') {
           const np = v.texto('novo_padrao', f.novo_padrao, { obrigatorio: true, max: 60, nome: 'Nome do padrão' });
@@ -142,7 +147,7 @@ export function dialogoExercicio(id, depois) {
           nome, categoria: f.categoria, grupo_muscular: v.texto('grupo_muscular', f.grupo_muscular, { max: 60 }), padrao_id,
           tipo_registo: f.tipo_registo, unidade_ritmo: f.tipo_registo === 'resistencia' ? f.unidade_ritmo || null : null,
           notas_tecnicas: v.texto('notas_tecnicas', f.notas_tecnicas),
-          peso_corporal_pct: pcPct,
+          tipo_carga: pc ? 'peso_corporal' : 'externa', peso_corporal_pct: pcPct,
         };
         if (e) dados.ativo = f.ativo;
         const alternativas = Object.keys(f).filter((k) => k.startsWith('alt_') && f[k]).map((k) => +k.slice(4));
@@ -156,9 +161,10 @@ export function dialogoExercicio(id, depois) {
   const sync = () => {
     d.querySelector('#w-novo-padrao').hidden = form.padrao_id.value !== 'novo';
     d.querySelector('#w-ritmo').hidden = form.tipo_registo.value !== 'resistencia';
-    d.querySelector('#w-pc').hidden = form.tipo_registo.value !== 'forca';
+    d.querySelector('#w-tc').hidden = form.tipo_registo.value !== 'forca';
+    d.querySelector('#w-pc').hidden = form.tipo_registo.value !== 'forca' || form.tipo_carga.value !== 'peso_corporal';
   };
-  form.padrao_id.onchange = form.tipo_registo.onchange = sync;
+  form.padrao_id.onchange = form.tipo_registo.onchange = form.tipo_carga.onchange = sync;
   sync();
   d.querySelector('#q-alt').oninput = (ev) => {
     const q = normalizar(ev.target.value.trim());

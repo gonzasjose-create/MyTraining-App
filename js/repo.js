@@ -2,6 +2,8 @@
 import { todos, um, escalar, executar, inserir, atualizar, transacao, lerDefinicao } from './db.js';
 import { TESTES_FORCA, testePorId, infoVariante, DEFINICOES_PADRAO, TESTES_AEROBIOS } from './catalogos.js';
 import * as calc from './calc.js';
+import { ehPC, extraDe } from './peso-corporal.js';
+import { hojeISO } from './util.js';
 
 export const def = (chave) => lerDefinicao(chave, DEFINICOES_PADRAO[chave]);
 
@@ -33,6 +35,28 @@ export function guardarCliente(dados, id = null) {
   return inserir('clientes', obj);
 }
 export const apagarCliente = (id) => executar('DELETE FROM clientes WHERE id = ?', [id]);
+
+// ====================== Peso corporal ======================
+// Todas as pesagens (avaliações e registos avulsos), por data; no mesmo dia vale a mais recente.
+export function historicoPeso(clienteId) {
+  const porDia = new Map();
+  for (const p of todos(
+    `SELECT data, peso_kg, criado_em FROM (
+       SELECT a.data, cp.peso_kg, a.criado_em FROM avaliacao_composicao cp JOIN avaliacoes a ON a.id = cp.avaliacao_id
+       WHERE a.cliente_id = ?1 AND cp.peso_kg IS NOT NULL
+       UNION ALL SELECT data, peso_kg, criado_em FROM pesos WHERE cliente_id = ?1) ORDER BY data, criado_em`,
+    [clienteId]
+  )) porDia.set(p.data, p);
+  return [...porDia.values()];
+}
+// Peso que valia numa data: o registo mais recente até esse dia (null se não houver nenhum).
+export const pesoEm = (clienteId, data = hojeISO()) => historicoPeso(clienteId).filter((p) => p.data <= data).pop() ?? null;
+export const guardarPeso = (clienteId, data, kg) =>
+  executar(
+    `INSERT INTO pesos (cliente_id, data, peso_kg) VALUES (?, ?, ?)
+     ON CONFLICT(cliente_id, data) DO UPDATE SET peso_kg = excluded.peso_kg, criado_em = datetime('now')`,
+    [clienteId, data, kg]
+  );
 
 // ====================== Consentimentos ======================
 export const listarConsentimentos = (clienteId) =>
@@ -181,6 +205,11 @@ export function resultadosAvaliacao(av, cliente) {
       r.valido = reg.qualidade !== 0;
       if (info.pesoCorporal) {
         r.reps = reg.reps;
+        r.extra = extraDe(reg); // carga além do peso corporal (+ colete, − banda)
+        // 1RM estimado da carga total: só quando o teste guardou o peso (os antigos só tinham repetições).
+        r.comPeso = ehPC(reg) && reg.peso_corporal_kg != null;
+        r.pesoTeste = reg.peso_corporal_kg;
+        r.rm = r.comPeso && r.valido ? calc.epley(reg.carga_kg, reg.reps) : null;
       } else {
         r.rm = r.valido ? calc.epley(reg.carga_kg, reg.reps) : null;
         if (info.relativa && r.rm) r.relativa = calc.forcaRelativa(r.rm.valor, peso);

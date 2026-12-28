@@ -12,8 +12,10 @@ import { vistaRelatorio } from './views/relatorio.js';
 import { vistaResumos } from './views/resumos.js';
 import { limparFotosOrfas } from './repo-fotos.js';
 import { bloqueioAtivo, mostrarBloqueio, vigiarBloqueio } from './bloqueio.js';
+import { listaPCPorRever, dialogoReverPC } from './views/peso.js';
 import { garantirBiblioteca } from './seed.js';
 import { vistaPainel } from './views/painel.js';
+import { vistaPendentes, vistaSemana } from './views/pendentes.js';
 import { vistaClientes } from './views/clientes.js';
 import { vistaClienteForm } from './views/cliente-form.js';
 import { vistaCliente } from './views/cliente.js';
@@ -30,6 +32,8 @@ import { iniciarEstabilidade, aplicarEstabilidade } from './estabilidade.js';
 // Rotas: padrão → vista. ":x" captura um parâmetro.
 const ROTAS = [
   ['/', vistaPainel],
+  ['/pendentes', vistaPendentes],
+  ['/semana', vistaSemana],
   ['/clientes', vistaClientes],
   ['/clientes/novo', vistaClienteForm],
   ['/cliente/:id', vistaCliente],
@@ -99,7 +103,7 @@ let limpeza = null;
 const posicoes = new Map();
 // O scroll é feito no contentor .rolar (a página em si não desliza: a barra inferior fica sempre no fundo).
 const rolar = () => document.getElementById('rolar');
-const RESTAURAR_POSICAO = /^#\/(clientes|treino|agenda|resumos|pagamentos|cliente\/\d+)(\?|$)/;
+const RESTAURAR_POSICAO = /^#\/(clientes|treino|agenda|resumos|pagamentos|pendentes|semana|cliente\/\d+)(\?|$)/;
 
 function render() {
   const main = document.getElementById('app');
@@ -117,7 +121,7 @@ function render() {
   const r = resolver();
   // Destaca o separador ativo na barra inferior.
   const c = r?.caminho || '';
-  const secao = c === '/' ? '/' : c.startsWith('/definicoes') ? '/definicoes' : c.startsWith('/treino') ? '/treino' : c.startsWith('/agenda') ? '/agenda' : '/clientes';
+  const secao = /^\/(pendentes|semana|resumos|pagamentos)?$/.test(c) ? '/' : c.startsWith('/definicoes') ? '/definicoes' : c.startsWith('/treino') ? '/treino' : c.startsWith('/agenda') ? '/agenda' : '/clientes';
   document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('ativo', a.getAttribute('href') === '#' + secao));
   aplicarEstabilidade(); // sem zoom nos ecrãs de registo (estabilidade.js)
   rolar().scrollTop = 0;
@@ -169,13 +173,15 @@ async function arrancar() {
     render();
   });
   // PIN de arranque (opcional) por cima de tudo; volta a pedir após X minutos em segundo plano.
-  if (bloqueioAtivo()) mostrarBloqueio(verificar);
+  const comPin = bloqueioAtivo();
+  if (comPin) mostrarBloqueio(() => { verificar(); reverPesoCorporal(); });
   vigiarBloqueio();
   // Treino esquecido: fecha-se ANTES de desenhar, para nunca oferecer "Retomar" fora do limite.
   iniciarFimAutomatico(ir);
   await verificar().catch((e) => console.warn('Fim automático:', e));
   render();
   avisoRelogio();
+  if (!comPin) reverPesoCorporal();
   window.addEventListener('treino:terminar', (ev) => ir(`/sessao/${ev.detail}?terminar=1`));
   window.addEventListener('treino:dados', aoMudarNoutroSeparador);
 
@@ -193,9 +199,15 @@ async function arrancar() {
   }
 }
 
+// Uma vez, na primeira abertura desta versão: o treinador revê a lista de exercícios de peso corporal.
+// Não interrompe um treino em curso nem aparece no modo cliente (volta a perguntar na abertura seguinte).
+function reverPesoCorporal() {
+  if (listaPCPorRever() && !sessaoEmCurso() && !modoClienteAtivo() && !document.querySelector('dialog[open]')) dialogoReverPC(render);
+}
+
 // Outro separador gravou dados: a base já foi recarregada; redesenha-se se não houver um formulário aberto.
 function aoMudarNoutroSeparador(ev) {
-  const semFormulario = !document.querySelector('dialog[open]') && (document.body.classList.contains('modo-treino') || /^#?\/?(agenda|clientes)?(\?|$)/.test(location.hash.replace('#/', '')));
+  const semFormulario = !document.querySelector('dialog[open]') && (document.body.classList.contains('modo-treino') || /^#?\/?(agenda|clientes|pendentes|semana)?(\?|$)/.test(location.hash.replace('#/', '')));
   if (semFormulario) render();
   if (ev.detail.conflito) aviso('Os dados foram alterados noutro separador. A tua última alteração não foi gravada: confirma e repete.', 'erro', { duracao: 8000 });
 }

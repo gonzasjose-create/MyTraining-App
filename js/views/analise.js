@@ -4,6 +4,7 @@ import * as an from '../analise.js';
 import { resultadosAvaliacao, def } from '../repo.js';
 import { TESTES_AEROBIOS } from '../catalogos.js';
 import { html, raw, data, num, tempo } from '../util.js';
+import { textoSerieCurto } from '../peso-corporal.js';
 import { linha, barras, blocoGrafico, limparGraficos, rotuloSemana } from '../graficos.js';
 
 const ICONES = { pr: ['🏆', 'PR'], subida: ['▲', 'Subida'], queda: ['▼', 'Queda'], estagnacao: ['＝', 'Estagnação'], info: ['ℹ', 'Info'] };
@@ -90,9 +91,9 @@ export function seccaoAnaliseCliente(sec, c, estado = {}) {
       ${e1rm.length ? html`
         <label class="campo"><span>Exercício</span><select id="sel-ex">${e1rm.map((x) => html`<option value="${x.exercicio_id}" ${x === exSel ? raw('selected') : ''}>${x.nome} (${x.pontos.length})</option>`)}</select></label>
         ${blocoGrafico('g-e1rm', `1RM estimado · ${exSel.nome}`, {
-          subtitulo: 'Epley, qualidade técnica 1–2 · treino e testes em séries separadas (não são comparáveis diretamente)',
+          subtitulo: `Epley, qualidade técnica 1–2 · treino e testes em séries separadas (não são comparáveis diretamente)${exSel.pc ? ' · inclui o peso corporal; registos antigos sem peso não entram' : ''}`,
           cabecalhos: ['Data', '1RM est.', 'Série', 'Origem'],
-          linhasTabela: exSel.pontos.map((p) => [data(p.data), `${num(p.valor)} kg`, `${num(p.carga, 2)} × ${p.reps}`, p.fonte]),
+          linhasTabela: exSel.pontos.map((p) => [data(p.data), `${num(p.valor)} kg`, textoSerieCurto(p), p.fonte]),
         })}` : html`<p class="ajuda">O 1RM estimado aparece quando houver séries ou testes de força registados.</p>`}
       ${blocoGrafico('g-volume', 'Volume semanal (kg levantados)', {
         subtitulo: 'Σ carga × reps das séries feitas · barra clara = semana atual (incompleta)',
@@ -127,7 +128,7 @@ export function seccaoAnaliseCliente(sec, c, estado = {}) {
     if (!window.Chart) { sec.insertAdjacentHTML('afterbegin', '<p class="caixa caixa-erro">Não foi possível carregar os gráficos.</p>'); return; }
     if (exSel && document.getElementById('g-e1rm')) {
       // Duas séries: treino (séries submáximas) e testes de avaliação (esforço máximo) — não se misturam.
-      const pts = (f) => exSel.pontos.filter((p) => p.fonte === f).map((p) => ({ data: p.data, valor: p.valor, extra: `${num(p.carga, 2)} × ${p.reps}` }));
+      const pts = (f) => exSel.pontos.filter((p) => p.fonte === f).map((p) => ({ data: p.data, valor: p.valor, extra: textoSerieCurto(p) }));
       const series = [{ nome: 'Séries de treino', pontos: pts('sessão') }, { nome: 'Testes de avaliação', pontos: pts('avaliação') }].filter((s) => s.pontos.length);
       linha(document.getElementById('g-e1rm'), { series, unidade: 'kg' });
     }

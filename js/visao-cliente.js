@@ -11,6 +11,7 @@ import { planoAtivo, semanaDoPlano } from './repo-sessoes.js';
 import { TESTES_AEROBIOS, TESTES_FORCA, DEFINICOES_PADRAO, familiaDe } from './catalogos.js';
 import { escolherEquivalente, sementeSemana } from './equivalentes.js';
 import { hojeISO, num, tempo } from './util.js';
+import { ehPC, comSinal, melhorRecorde, prValor, prGanho, prPct } from './peso-corporal.js';
 
 const pct = (a, b) => (b ? ((a - b) / b) * 100 : null);
 
@@ -43,8 +44,14 @@ export function comparacaoBaseline(c) {
       add('Força', `${r.variante} · dir. (1RM est.)`, B('dir')?.valor, fu?.dir?.valor, { unidade: 'kg' });
       if (c.mostrar_assimetria_cliente && fu?.assimetria)
         add('Força', 'Diferença entre lados', B('assimetria')?.pct, fu.assimetria.pct, { maiorMelhor: false, unidade: '%' });
-    } else if (r.pesoCorporal) add('Força', `${r.variante} (repetições)`, B('reps'), fu?.reps, { fmt: (v) => num(v, 0), unidade: 'reps' });
-    else {
+    } else if (r.pesoCorporal) {
+      // Mesma carga extra: comparam-se as repetições. Carga diferente: o 1RM estimado com o peso corporal, se
+      // os dois testes o guardaram; senão mostra-se só o valor atual, sem comparar.
+      const igual = mesmo || (comparavel && fb.extra === fu.extra);
+      if (!igual && comparavel && fb.comPeso && fu.comPeso)
+        add('Força', `${r.variante} (1RM est., com o peso corporal)`, fb.rm?.valor, fu.rm?.valor, { unidade: 'kg' });
+      else add('Força', `${r.variante} (repetições${r.extra ? ` com ${comSinal(r.extra)} kg` : ''})`, igual ? fb.reps : null, fu?.reps, { fmt: (v) => num(v, 0), unidade: 'reps' });
+    } else {
       add('Força', `${r.variante} (1RM est.)`, B('rm')?.valor, fu?.rm?.valor, { unidade: 'kg' });
       if (fu?.relativa != null) add('Força', `${r.variante} · força relativa`, B('relativa'), fu.relativa, { fmt: (v) => num(v, 2), unidade: '× peso' });
     }
@@ -72,18 +79,17 @@ export function comparacaoBaseline(c) {
 
 // ---------------------------------------------------------------- PRs num período (1RM est., qualidade 1–2)
 export function prsPeriodo(c, de, ate, e1rm = e1rmPorExercicio(c.id)) {
-  const prs = [];
+  const prs = (e1rm.recordesPC || []).filter((p) => p.data >= de && p.data <= ate).map((p) => ({ ...p, ganho: prPct(p) }));
   for (const ex of e1rm) {
+    if (ex.pc) continue;
     let melhor = null;
     for (const p of ex.pontos) {
-      if (melhor != null && p.valor > melhor && p.data >= de && p.data <= ate) prs.push({ nome: ex.nome, ...p, anterior: melhor, ganho: pct(p.valor, melhor) });
+      if (melhor != null && p.valor > melhor && p.data >= de && p.data <= ate) prs.push({ nome: ex.nome, tipo: 'rm', ...p, anterior: melhor, ganho: pct(p.valor, melhor) });
       melhor = Math.max(melhor ?? 0, p.valor);
     }
   }
   // Um PR por exercício (o melhor do período).
-  const porEx = new Map();
-  for (const p of prs) if (!porEx.has(p.nome) || p.valor > porEx.get(p.nome).valor) porEx.set(p.nome, p);
-  return [...porEx.values()].sort((a, b) => b.ganho - a.ganho);
+  return [...new Set(prs.map((p) => p.nome))].map((nome) => melhorRecorde(prs.filter((p) => p.nome === nome))).sort((a, b) => b.ganho - a.ganho);
 }
 
 // ---------------------------------------------------------------- Maiores melhorias (texto positivo)
@@ -118,31 +124,24 @@ export function focoProximaSemana(c, data = hojeISO()) {
 
 // ---------------------------------------------------------------- Números de uma semana
 // Volume = carga × reps das séries FEITAS com qualidade técnica 1–2. Ficam de fora: séries eliminadas
-// (já não existem), saltadas, de aquecimento e com técnica 0. Exercícios de peso corporal sem carga
-// contam séries e repetições à parte; só entram em kg se a opção estiver ligada (peso × % do exercício).
+// (já não existem), saltadas, de aquecimento e com técnica 0. Nos exercícios de peso corporal a carga é a
+// total (peso do cliente nesse dia + extra − assistência). Séries sem kg (registos antigos ou cliente sem
+// peso registado) contam séries e repetições à parte.
 export const cfgRelatorio = () => ({ ...DEFINICOES_PADRAO.relatorio_semanal, ...repo.def('relatorio_semanal') });
 
-function ultimoPeso(clienteId, ate) {
-  return todos(
-    `SELECT cp.peso_kg FROM avaliacao_composicao cp JOIN avaliacoes a ON a.id = cp.avaliacao_id
-     WHERE a.cliente_id = ? AND a.data <= ? AND cp.peso_kg IS NOT NULL ORDER BY a.data DESC LIMIT 1`,
-    [clienteId, ate]
-  )[0]?.peso_kg ?? null;
-}
-
-export function numerosPeriodo(c, de, ate, cfg = cfgRelatorio()) {
+export function numerosPeriodo(c, de, ate) {
   const sess = todos("SELECT duracao_seg, rpe_sessao FROM sessoes WHERE cliente_id = ? AND estado = 'realizada' AND data BETWEEN ? AND ?", [c.id, de, ate]);
   const series = todos(
-    `SELECT e.nome, e.grupo_muscular, e.tipo_registo, e.unidade_ritmo, e.peso_corporal_pct,
+    `SELECT e.nome, e.grupo_muscular, e.tipo_registo, e.unidade_ritmo, y.peso_corporal_pct,
        y.carga_kg, y.reps, y.rpe, y.qualidade, y.duracao_seg, y.distancia_m
      FROM sessao_series y JOIN sessao_exercicios x ON x.id = y.sessao_exercicio_id
      JOIN sessoes s ON s.id = x.sessao_id JOIN exercicios e ON e.id = x.exercicio_id
      WHERE s.cliente_id = ? AND s.estado = 'realizada' AND s.data BETWEEN ? AND ? AND y.estado = 'feita' AND y.aquecimento = 0`,
     [c.id, de, ate]
   );
-  const peso = cfg.volume_peso_corporal ? ultimoPeso(c.id, ate) : null;
+
   const n = { sessoes: sess.length, minutos: Math.round(sess.reduce((a, s) => a + (s.duracao_seg || 0), 0) / 60),
-    series: 0, reps: 0, volume: 0, pcSeries: 0, pcReps: 0, pcIncluido: !!peso, porGrupo: {}, porExercicio: {},
+    series: 0, reps: 0, volume: 0, volumeExterno: 0, pcSeries: 0, pcReps: 0, porGrupo: {}, porExercicio: {},
     distancia_m: 0, duracao_seg: 0, kmDist: 0, kmTempo: 0 };
   const rpes = [];
   for (const y of series) {
@@ -157,17 +156,16 @@ export function numerosPeriodo(c, de, ate, cfg = cfgRelatorio()) {
     if (y.rpe != null) rpes.push(y.rpe);
     if (!(y.reps > 0) || y.qualidade < 1) continue;
     const carga = y.carga_kg || 0;
-    let kg = 0;
-    if (y.peso_corporal_pct != null && peso) kg = (peso * y.peso_corporal_pct / 100 + carga) * y.reps;
-    else if (carga > 0) kg = carga * y.reps;
-    else { n.pcSeries++; n.pcReps += y.reps; } // sem carga = peso corporal (conta à parte)
-    if (!kg) continue;
+    if (!(carga > 0)) { n.pcSeries++; n.pcReps += y.reps; continue; } // sem kg: conta à parte
+    const kg = carga * y.reps;
     n.volume += kg;
+    if (!ehPC(y)) n.volumeExterno += kg;
     const g = familiaDe(y.grupo_muscular);
     n.porGrupo[g] = (n.porGrupo[g] || 0) + kg;
     n.porExercicio[y.nome] = (n.porExercicio[y.nome] || 0) + kg;
   }
   n.volume = Math.round(n.volume);
+  n.volumeExterno = Math.round(n.volumeExterno);
   // RPE médio: o da sessão (se registado), senão o das séries.
   const rpeSess = sess.map((s) => s.rpe_sessao).filter((v) => v != null);
   const lista = rpeSess.length ? rpeSess : rpes;
@@ -189,8 +187,10 @@ export function comparacaoSemanas(a, b, parcial = false) {
   if (dif > 0) l.push(`Mais ${dif} treino${dif > 1 ? 's' : ''} do que ${ref} 👏`);
   else if (dif === 0) l.push(`O mesmo número de treinos que ${ref} — consistência!`);
   else l.push(`${-dif} treino${dif < -1 ? 's' : ''} a menos do que ${ref} — na próxima retomamos o ritmo.`);
-  if (a.volume && b.volume) {
-    const p = Math.round(pct(a.volume, b.volume));
+  // Se uma das semanas tiver repetições sem kg (registos antigos de peso corporal), compara-se só a carga externa.
+  const [va, vb] = a.pcReps || b.pcReps ? [a.volumeExterno, b.volumeExterno] : [a.volume, b.volume];
+  if (va && vb) {
+    const p = Math.round(pct(va, vb));
     if (p >= 5) l.push(`Mais ${p}% de volume do que ${ref} 📈`);
     else if (p <= -5) l.push(`Menos ${-p}% de volume do que ${ref} — recuperar também faz parte do plano.`);
     else l.push(`Volume semelhante ao ${refDa}.`);
@@ -206,7 +206,7 @@ export function comparacaoSemanas(a, b, parcial = false) {
 function melhorExercicio(prs, n) {
   if (prs.length) {
     const p = prs[0];
-    return { nome: p.nome, texto: `novo recorde: ${num(p.valor)} kg (1RM est.), +${num(p.valor - p.anterior)} kg` };
+    return { nome: p.nome, texto: `novo recorde: ${prValor(p)}${p.tipo === 'rm' ? ' (1RM est.)' : ''}, ${prGanho(p)}` };
   }
   const top = Object.entries(n.porExercicio).sort((a, b) => b[1] - a[1])[0];
   return top ? { nome: top[0], texto: `${num(top[1], 0)} kg de volume` } : null;
@@ -228,11 +228,11 @@ export function equivalentesSemana(c, segunda, n, cfg = cfgRelatorio()) {
 export function resumoSemana(c, segunda = inicioSemana(hojeISO())) {
   const domingo = somarDias(segunda, 6);
   const cfg = cfgRelatorio();
-  const n = numerosPeriodo(c, segunda, domingo, cfg);
+  const n = numerosPeriodo(c, segunda, domingo);
   // Semana a decorrer: a anterior conta só até ao mesmo dia da semana (comparação justa).
   const hoje = hojeISO();
   const parcial = domingo > hoje && segunda <= hoje;
-  const ant = numerosPeriodo(c, somarDias(segunda, -7), parcial ? somarDias(hoje, -7) : somarDias(segunda, -1), cfg);
+  const ant = numerosPeriodo(c, somarDias(segunda, -7), parcial ? somarDias(hoje, -7) : somarDias(segunda, -1));
   const cons = consistencia(c.id);
   const prs = prsPeriodo(c, segunda, domingo);
   return {
@@ -288,7 +288,7 @@ export function mensagemWhatsApp(c, r, tipo = 'semana') {
     if (r.volume) l.push(`🏋️ ${textoVolume(r.volume)} de volume · ${r.series} séries · ${r.reps} repetições`);
     if (r.equivalentes?.[0]) l.push(`${r.equivalentes[0].icone} ${r.equivalentes[0].texto}`);
     if (r.distancia_m) l.push(`🏃 ${num(r.distancia_m / 1000, 1)} km${r.ritmoKm ? ` · ritmo médio ${tempo(r.ritmoKm)}/km` : ''}`);
-    if (r.prs.length) l.push(`🏆 ${r.prs.length} recorde(s): ${r.prs.slice(0, 2).map((p) => `${p.nome} ${num(p.valor)} kg`).join(', ')}`);
+    if (r.prs.length) l.push(`🏆 ${r.prs.length} recorde(s): ${r.prs.slice(0, 2).map((p) => `${p.nome} ${prValor(p)}`).join(', ')}`);
     if (r.streak) l.push(`🔥 ${r.streak} semana(s) seguida(s) a cumprir o plano`);
     if (r.foco) l.push(`🎯 Foco da próxima semana: ${r.foco}`);
   } else {

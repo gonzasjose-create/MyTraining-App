@@ -46,6 +46,7 @@ export async function exportarDadosCliente(clienteId, { incluirFotos = false } =
       perimetros: filhos('avaliacao_perimetros', 'avaliacao_id', [a.id]),
       resistencia: filhos('avaliacao_resistencia', 'avaliacao_id', [a.id])[0] ?? null,
     })),
+    pesos: porCliente('pesos', clienteId),
     planos: planos.map((p) => ({
       ...p,
       semanas: filhos('plano_semanas', 'plano_id', [p.id]),

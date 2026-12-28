@@ -5,7 +5,8 @@ import {
   criarPlano, adicionarSessao, adicionarExercicioPlano, gravarPrescricao, preencherSemanasVazias, definirEstado,
   duplicarPlano, atualizarPlano, definirSemana, ligarAoSeguinte, definirDescansosGrupo,
 } from './repo-planos.js';
-import { registarSessao, iniciarSessao, obterSessao, concluirSerie, terminarAutomatico, agoraLocal } from './repo-sessoes.js';
+import { PESO_CORPORAL_PCT, PESO_CORPORAL_NOVOS, instantaneo } from './peso-corporal.js';
+import { atualizarSerie, registarPeso, registarSessao, iniciarSessao, obterSessao, concluirSerie, terminarAutomatico, agoraLocal } from './repo-sessoes.js';
 import { agoraMs } from './relogio.js';
 import { guardarTipoPacote, guardarPacote, guardarPagamento } from './repo-pacotes.js';
 import { agendar, remarcar } from './repo-agenda.js';
@@ -109,13 +110,17 @@ function aplicarBiblioteca(padroes, exercicios, resistencia, alternativas) {
 
 // Versões da biblioteca: cada uma corre UMA vez por base de dados (mesmo que depois apagues exercícios).
 // v1 = biblioteca inicial · v2 = expansão (≈ 160 exercícios novos) · v3 = % de peso corporal.
-// % do peso do cliente deslocado em cada exercício de peso corporal (editável na biblioteca).
-const PESO_CORPORAL_PCT = {
-  'Pull-up': 100, 'Chin-up': 100, 'Pull-up excêntrico': 100, 'Dips (paralelas)': 100,
-  'Flexões com pés elevados': 70, 'Flexões': 65, 'Flexões diamante': 65, 'Remada invertida': 60,
-  'Flexões inclinadas (mãos elevadas)': 50, 'Dips no banco': 50,
-};
 export function garantirBiblioteca() {
+  biblioteca();
+  // Base sem clientes (nova): a lista de peso corporal é aplicada logo. Com clientes, o treinador revê-a primeiro.
+  if (lerDefinicao('peso_corporal_revisto') || escalar('SELECT COUNT(*) FROM clientes')) return;
+  transacao(() => {
+    for (const [nome, pct] of Object.entries({ ...PESO_CORPORAL_PCT, ...PESO_CORPORAL_NOVOS }))
+      executar("UPDATE exercicios SET tipo_carga = 'peso_corporal', peso_corporal_pct = COALESCE(peso_corporal_pct, ?) WHERE nome = ?", [pct, nome]);
+    gravarDefinicao('peso_corporal_revisto', true);
+  });
+}
+function biblioteca() {
   let versao = lerDefinicao('biblioteca_versao') ?? (lerDefinicao('biblioteca_inicial') ? 1 : 0);
   if (versao >= 3) return;
   transacao(() => {
@@ -196,7 +201,7 @@ export async function carregarDadosExemplo() {
       testes: [
         salto('pot_horizontal', [183, 186, 185]), salto('pot_vertical', [31, 32, 30]),
         t('joelho', 'Agachamento livre', 67.5, 6), t('anca', 'RDL', 72.5, 7), t('empurrar', 'Supino com barra', 40, 6),
-        t('puxar', 'Pull-up', null, 4), t('unilateral', 'Agachamento búlgaro', 16, 8, 'esq'), t('unilateral', 'Agachamento búlgaro', 17, 8, 'dir'),
+        { ...t('puxar', 'Pull-up', null, 4), ...instantaneo(61.2, 100, null) }, t('unilateral', 'Agachamento búlgaro', 16, 8, 'esq'), t('unilateral', 'Agachamento búlgaro', 17, 8, 'dir'),
       ],
     });
 
@@ -243,7 +248,16 @@ export async function carregarDadosExemplo() {
       resistencia: { fc_repouso: 54, teste: 'remo_2km', tempo_seg: 485, fc_media: 172, fc_pico: 186, rpe: 9, fc_1min: 160 },
     });
 
-    const planos = carregarPlanosExemplo({ ana, bruno, carla });
+    // 4) Diogo — sem peso registado nem avaliação (a app pede o peso no primeiro exercício de peso corporal)
+    const diogo = guardarCliente({
+      nome: 'Diogo Faria (exemplo)', data_nascimento: '1998-05-09', sexo: 'M', telemovel: '917654321',
+      objetivos: 'Fazer 10 pull-ups seguidos.', frequencia_semanal: 2, perfil_forca: 1, perfil_resistencia: 0,
+      intervalo_reavaliacao_semanas: 6, mostrar_assimetria_cliente: 0,
+      variantes: { potencia: ['pot_horizontal'], joelho: 'Agachamento livre', anca: 'RDL', empurrar: 'Flexões', puxar: 'Pull-up', unilateral: 'Agachamento búlgaro' },
+    });
+    consentir(diogo, ['dados_saude'], 2);
+
+    const planos = carregarPlanosExemplo({ ana, bruno, carla, diogo });
     carregarSessoesExemplo({ ana, bruno, carla }, planos);
     return { ana, bruno, carla };
   });
@@ -302,6 +316,11 @@ function carregarSessoesExemplo({ ana, bruno, carla }, { pa, pb, pc }) {
       [...cols.map((c) => campos[c]), n, sessaoId, exNome]
     );
   };
+  // Carga extra (+) ou assistência (−) numa série de peso corporal.
+  const extraEm = (sessaoId, exNome, n, extra, reps) => {
+    const x = obterSessao(sessaoId).exercicios.find((e) => e.nome === exNome).series.find((y) => y.n === n);
+    atualizarSerie(x.id, { carga_extra_kg: extra, reps });
+  };
   const etiq = (sessao_id, etiqueta, exNome = null) =>
     inserir('sessao_etiquetas', {
       sessao_id, etiqueta,
@@ -339,7 +358,13 @@ function carregarSessoesExemplo({ ana, bruno, carla }, { pa, pb, pc }) {
   const anaB3 = doPlano(ana, pa, 'B — Superiores', 3, diaExtra, '18:30', { rpe_sessao: 8, notas: 'Supersérie supino + pull-up a correr bem.' });
   realizado(anaB3, 'Supino com barra', 1, { aquecimento: 1, carga_kg: 20, reps: 10, rpe: null });
   [2, 3, 4].forEach((n) => realizado(anaB3, 'Supino com barra', n, { carga_kg: 40, reps: 6 })); // mantém o caso de estagnação
-  realizado(anaB3, 'Pull-up', 4, { reps: 5 });
+  registarPeso(ana, diasAtras(diaExtra), 61.3); // pesagem fora das avaliações, com decimais
+  extraEm(anaB3, 'Pull-up', 3, 5, 4);          // +5 kg × 4
+  realizado(anaB3, 'Pull-up', 4, { reps: 5 }); // só peso corporal
+  // Carla: pull-ups com banda (−20 kg de ajuda) numa sessão livre.
+  const caPull = reg(carla, diaExtra, '12:30', { desconta_pacote: false, notas: 'Primeiros pull-ups com banda.' });
+  const sxPull = inserir('sessao_exercicios', { sessao_id: caPull, exercicio_id: exercicio('Pull-up'), ordem: 0, estado: 'feito' });
+  [6, 5, 5].forEach((reps, i) => inserir('sessao_series', { sessao_exercicio_id: sxPull, n: i + 1, estado: 'feita', reps, rpe: 8, peso_fixo: 1, ...instantaneo(66.5, 100, -20) }));
   const brA2 = doPlano(bruno, pb, 'A — Contínuo', 2, diaExtra, '19:00');
   realizado(brA2, 'Corrida contínua', 1, { fc_media: 138, rpe: 4, distancia_m: 5600 });
 
@@ -354,7 +379,7 @@ function carregarSessoesExemplo({ ana, bruno, carla }, { pa, pb, pc }) {
   definirEstado(p1, 'concluido');
   const escalarCargas = (sessaoId, f) =>
     executar(
-      `UPDATE sessao_series SET carga_kg = round(carga_kg * ? / 2.5) * 2.5 WHERE carga_kg IS NOT NULL AND sessao_exercicio_id IN
+      `UPDATE sessao_series SET carga_kg = round(carga_kg * ? / 2.5) * 2.5 WHERE carga_kg IS NOT NULL AND peso_corporal_pct IS NULL AND sessao_exercicio_id IN
        (SELECT x.id FROM sessao_exercicios x JOIN exercicios e ON e.id = x.exercicio_id WHERE x.sessao_id = ? AND e.nome <> 'Supino com barra')`,
       [f, sessaoId]
     );
@@ -369,6 +394,9 @@ function carregarSessoesExemplo({ ana, bruno, carla }, { pa, pb, pc }) {
         (SELECT x.id FROM sessao_exercicios x JOIN exercicios e ON e.id = x.exercicio_id WHERE x.sessao_id = ? AND e.nome = 'Supino com barra')`, [id]);
     }
   }
+  // As duas primeiras semanas ficam como os registos anteriores à v1.4: só repetições, sem o peso guardado.
+  executar(`UPDATE sessao_series SET carga_kg = NULL, peso_corporal_kg = NULL, peso_corporal_pct = NULL, peso_fixo = 0 WHERE peso_corporal_pct IS NOT NULL
+    AND sessao_exercicio_id IN (SELECT x.id FROM sessao_exercicios x JOIN sessoes s ON s.id = x.sessao_id WHERE s.cliente_id = ? AND s.data < ?)`, [ana, diasAtras(44)]);
   // No bloco atual o supino também não passou de 40 × 6 (estagnação).
   executar(`UPDATE sessao_series SET carga_kg = 40, reps = 6 WHERE sessao_exercicio_id IN
     (SELECT x.id FROM sessao_exercicios x JOIN exercicios e ON e.id = x.exercicio_id WHERE x.sessao_id = ? AND e.nome = 'Supino com barra')`, [anaB2]);
@@ -477,7 +505,7 @@ function criarPlanoExemplo(dados, sessoes) {
   return planoId;
 }
 
-function carregarPlanosExemplo({ ana, bruno, carla }) {
+function carregarPlanosExemplo({ ana, bruno, carla, diogo }) {
   // Template reutilizável (sem cargas: definem-se por cliente).
   criarPlanoExemplo({ nome: 'Força base · full body 2×/semana', objetivo: 'Introdução ao treino de força', num_semanas: 4 }, [
     ['A — Full body', 1, [
@@ -556,5 +584,18 @@ function carregarPlanosExemplo({ ana, bruno, carla }) {
     ]
   );
   definirEstado(pc, 'ativo');
+
+  // Diogo — pull-ups e remada em supersérie (peso corporal + carga externa) e flexões.
+  const pd = criarPlanoExemplo(
+    { cliente_id: diogo, nome: 'Adaptação — corpo inteiro', objetivo: 'Primeiros pull-ups', data_inicio: diasAtras(0), num_semanas: 4 },
+    [['A — Corpo inteiro', null, [
+      ['Pull-up', 'manual', {}, F(3, 5, null, null, 8, 90)],
+      ['Remada com halteres', 'manual', {}, F(3, 10, null, 20, 7, 90)],
+      ['Flexões', 'manual', {}, F(3, 12, null, null, 7, 60)],
+    ]]]
+  );
+  definirEstado(pd, 'ativo');
+  const pull = todos('SELECT pe.id FROM plano_exercicios pe JOIN plano_sessoes s ON s.id = pe.sessao_id WHERE s.plano_id = ? ORDER BY pe.ordem LIMIT 1', [pd])[0];
+  ligarAoSeguinte('plano_exercicios', pull.id);
   return { pa, pb, pc };
 }

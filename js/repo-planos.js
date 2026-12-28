@@ -5,6 +5,9 @@ import { DEFINICOES_PADRAO } from './catalogos.js';
 import { CAMPOS_PRESCRICAO, sugerirSeguintes, iguais } from './progressao.js';
 import { normalizarGrupos, ligarSeguinte, desligarSeguinte, moverComGrupos } from './superseries.js';
 
+// Nos exercícios de peso corporal, a carga do plano é a carga extra (+10 / −20), não a total.
+export const CARGA_PLANO = 'CASE WHEN y.peso_corporal_pct IS NOT NULL THEN y.carga_extra_kg ELSE y.carga_kg END';
+
 export const cfgProgressao = () => ({ ...DEFINICOES_PADRAO.progressao, ...def('progressao') });
 
 // ====================== Biblioteca ======================
@@ -74,7 +77,7 @@ export function obterPlano(id) {
   plano.semanas = todos('SELECT * FROM plano_semanas WHERE plano_id = ? ORDER BY semana', [id]);
   plano.sessoes = todos('SELECT * FROM plano_sessoes WHERE plano_id = ? ORDER BY ordem, id', [id]);
   const exs = todos(
-    `SELECT pe.*, e.nome, e.tipo_registo, e.unidade_ritmo, e.grupo_muscular, e.padrao_id, e.ativo AS ex_ativo
+    `SELECT pe.*, e.nome, e.tipo_registo, e.tipo_carga, e.unidade_ritmo, e.grupo_muscular, e.padrao_id, e.ativo AS ex_ativo
      FROM plano_exercicios pe JOIN exercicios e ON e.id = pe.exercicio_id
      JOIN plano_sessoes s ON s.id = pe.sessao_id WHERE s.plano_id = ? ORDER BY pe.ordem, pe.id`,
     [id]
@@ -249,7 +252,7 @@ export function sugestoesPlano(plano, semanaAncora) {
       // Usa o realizado da semana-âncora (sessões registadas), se existir.
       const realizado = plano.cliente_id
         ? todos(
-            `SELECT y.carga_kg, y.reps, y.rpe, y.qualidade FROM sessao_series y
+            `SELECT ${CARGA_PLANO} AS carga_kg, y.reps, y.rpe, y.qualidade FROM sessao_series y
              JOIN sessao_exercicios x ON x.id = y.sessao_exercicio_id JOIN sessoes ss ON ss.id = x.sessao_id
              WHERE x.plano_exercicio_id = ? AND ss.semana = ? AND ss.estado = 'realizada' AND y.estado = 'feita' AND y.aquecimento = 0
                AND x.substitui_exercicio_id IS NULL`,

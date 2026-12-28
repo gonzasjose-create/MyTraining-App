@@ -88,7 +88,7 @@ export function vistaDefinicoes(el) {
     <form id="f-treino" class="form cartao" novalidate>
       <h3>Modo Treino e agenda</h3>
       <div class="grelha-2">
-        ${campo('mt_passo_kg', 'Passo de carga por defeito (kg)', { tipo: 'select', valor: mt.passo_kg, opcoes: [...new Set([...PASSOS_CARGA, mt.passo_kg])].sort((a, b) => a - b).map((p) => [p, num(p, 2)]) })}
+        ${campo('mt_passo_roleta_kg', 'Roleta de carga: passo (kg)', { tipo: 'select', valor: mt.passo_roleta_kg, opcoes: PASSOS_CARGA.map((p) => [p, num(p, 2)]) })}
         ${campo('mt_descanso', 'Descanso por defeito (s)', { tipo: 'number', valor: mt.descanso_padrao_seg, ajuda: 'Usado quando o plano não define descanso.' })}
       </div>
       <div class="grelha-2">
@@ -159,7 +159,7 @@ export function vistaDefinicoes(el) {
     <div class="cartao zona-perigo">
       <h3>Dados de teste</h3>
       <div class="botoes">
-        ${nClientes ? '' : html`<button class="btn btn-sec" id="exemplo">Carregar 3 clientes de exemplo</button>`}
+        ${nClientes ? '' : html`<button class="btn btn-sec" id="exemplo">Carregar 4 clientes de exemplo</button>`}
         <button class="btn btn-perigo" id="apagar-tudo">Apagar TODOS os dados</button>
       </div>
       <h4>Simular a passagem do tempo</h4>
@@ -257,7 +257,7 @@ export function vistaDefinicoes(el) {
     if (!v.ok) return mostrarErros(ft, v.erros);
     gravarDefinicao('fim_automatico', { ...fa, ativo: f.fa_ativo, extra_min: extra });
     gravarDefinicao('agenda', agenda);
-    gravarDefinicao('modo_treino', { passo_kg: +f.mt_passo_kg, descanso_padrao_seg: descanso, vibrar: f.mt_vibrar, som: f.mt_som, roleta_min: roletaMin, roleta_max: roletaMax, vibrar_roleta: f.mt_vibrar_roleta });
+    gravarDefinicao('modo_treino', { passo_roleta_kg: +f.mt_passo_roleta_kg, descanso_padrao_seg: descanso, vibrar: f.mt_vibrar, som: f.mt_som, roleta_min: roletaMin, roleta_max: roletaMax, vibrar_roleta: f.mt_vibrar_roleta });
     gravarDefinicao('alertas_pacote', { sessoes_restantes: sessoes, dias_validade: dias });
     gravarDefinicao('etiquetas', etiquetas);
     aviso('Definições guardadas.');
@@ -360,7 +360,7 @@ function blocoRelatorio(caixa) {
   let proximo = eqs.length;
   caixa.innerHTML = html`<form id="f-relatorio" class="form" novalidate>
     <h3>Resumo semanal</h3>
-    ${campo('rs_pc', 'Incluir exercícios de peso corporal no volume (kg)', { tipo: 'checkbox', valor: rs.volume_peso_corporal, ajuda: 'Usa o último peso registado do cliente × a % de cada exercício (editável na biblioteca de exercícios). Desligado: as séries e repetições com o peso corporal aparecem numa linha à parte.' })}
+
     <h4>Equivalentes divertidos</h4>
     <p class="ajuda">Ex.: “levantaste no total o equivalente a cerca de 3 elefantes”. Em cada semana a app escolhe um item ativo que dê entre o mínimo e o máximo de unidades, e varia de semana para semana. Com pouco volume escolhe naturalmente um item mais leve; se nenhum servir, não aparece.</p>
     <div class="grelha-2">
@@ -412,7 +412,7 @@ function blocoRelatorio(caixa) {
     // Abre os equivalentes com erros (os campos estão dentro de linhas recolhidas).
     for (const k of Object.keys(v.erros)) f.querySelector(`[name="${k}"]`)?.closest('details')?.setAttribute('open', '');
     if (!v.ok) return mostrarErros(f, v.erros);
-    gravarDefinicao('relatorio_semanal', { volume_peso_corporal: !!d.rs_pc, equiv_min: min, equiv_max: max });
+    gravarDefinicao('relatorio_semanal', { equiv_min: min, equiv_max: max });
     gravarDefinicao('equivalentes', novos);
     aviso('Resumo semanal guardado.');
     blocoRelatorio(caixa);

@@ -2,7 +2,8 @@
 // O progresso das metas é SEMPRE calculado a partir dos registos (sessões e avaliações).
 import { todos, um, inserir, atualizar, executar, gravarAgora } from './db.js';
 import { epley } from './calc.js';
-import { obterCliente } from './repo.js';
+import { obterCliente, historicoPeso } from './repo.js';
+import { ehPC, extraDe } from './peso-corporal.js';
 import { inicioSemana, somarDias, diasEntre } from './analise.js';
 import { TESTES_AEROBIOS } from './catalogos.js';
 import { hojeISO } from './util.js';
@@ -17,30 +18,38 @@ export function linhaTemporal(m) {
   let pts = [];
   if (TIPOS_RECORDE.includes(m.tipo)) {
     const series = todos(
-      `SELECT s.data, y.carga_kg, y.reps FROM sessao_series y JOIN sessao_exercicios x ON x.id = y.sessao_exercicio_id
+      `SELECT s.data, y.carga_kg, y.reps, y.peso_corporal_pct, y.carga_extra_kg FROM sessao_series y JOIN sessao_exercicios x ON x.id = y.sessao_exercicio_id
        JOIN sessoes s ON s.id = x.sessao_id WHERE s.cliente_id = ? AND x.exercicio_id = ? AND s.estado = 'realizada'
        AND y.estado = 'feita' AND y.qualidade >= 1 AND y.aquecimento = 0`,
       [c, m.exercicio_id]
     );
     const testes = todos(
-      `SELECT a.data, t.carga_kg, t.reps FROM avaliacao_testes t JOIN avaliacoes a ON a.id = t.avaliacao_id
+      `SELECT a.data, t.carga_kg, t.reps, t.peso_corporal_pct, t.carga_extra_kg FROM avaliacao_testes t JOIN avaliacoes a ON a.id = t.avaliacao_id
        JOIN exercicios e ON e.nome = t.variante WHERE a.cliente_id = ? AND e.id = ? AND t.qualidade >= 1 AND t.lado IS NULL`,
       [c, m.exercicio_id]
     );
+    // Peso corporal: "carga" é a carga extra; o 1RM só usa séries com o peso guardado; nas metas de
+    // repetições, as feitas com assistência não contam (exceto se o exercício for ele próprio assistido).
+    const ex = um('SELECT nome, tipo_carga FROM exercicios WHERE id = ?', [m.exercicio_id]);
+    const pc = ex?.tipo_carga === 'peso_corporal';
     for (const r of [...series, ...testes]) {
-      const v = m.tipo === 'e1rm' ? epley(r.carga_kg, r.reps)?.valor : m.tipo === 'carga' ? (r.reps >= 1 ? r.carga_kg : null) : r.reps;
+      const v = m.tipo === 'e1rm' ? (ehPC(r) === pc ? epley(r.carga_kg, r.reps)?.valor : null)
+        : m.tipo === 'carga' ? (r.reps >= 1 ? (pc ? extraDe(r) : r.carga_kg) : null)
+        : pc && extraDe(r) < 0 && !/assistid/i.test(ex.nome) ? null : r.reps;
       if (v != null && v > 0) pts.push({ data: r.data, valor: v });
     }
+  } else if (m.tipo === 'peso') {
+    pts = historicoPeso(c).map((p) => ({ data: p.data, valor: p.peso_kg }));
   } else {
     const avs = todos(
-      `SELECT a.id, a.data, cp.peso_kg, cp.massa_gorda_pct, r.teste, r.tempo_seg, r.distancia_m
+      `SELECT a.id, a.data, cp.massa_gorda_pct, r.teste, r.tempo_seg, r.distancia_m
        FROM avaliacoes a LEFT JOIN avaliacao_composicao cp ON cp.avaliacao_id = a.id
        LEFT JOIN avaliacao_resistencia r ON r.avaliacao_id = a.id WHERE a.cliente_id = ?`,
       [c]
     );
     for (const a of avs) {
       let v = null;
-      if (m.tipo === 'peso') v = a.peso_kg;
+
       if (m.tipo === 'mg_pct') v = a.massa_gorda_pct;
       if (m.tipo === 'teste_aerobio' && a.teste === m.perimetro) v = TESTES_AEROBIOS[a.teste]?.tipo === 'tempo' ? a.tempo_seg : a.distancia_m;
       if (m.tipo === 'perimetro')
